@@ -1,0 +1,75 @@
+# Default parameters for mentorpi_follow (stock 2-DOF gimbal USB mono camera +
+# direct-mounted Gemini 2 depth + MS200 360° lidar).
+
+person_detector:
+  ros__parameters:
+    image_topic: "/mono_cam/image_raw"
+    use_compressed: false
+    detections_topic: "/follow/detections"
+    publish_debug_image: false
+    # auto: uses ~/models/yolo11n.onnx (or yolov8n.onnx) if present, else OpenCV HOG
+    backend: "auto"
+    model_path: ""
+    input_size: 320
+    conf_threshold: 0.42
+    num_threads: 2
+    max_fps: 15.0
+
+person_follower:
+  ros__parameters:
+    auto_enable: true
+    control_rate_hz: 20.0
+    detections_topic: "/follow/detections"
+    odom_topic: "/odometry/filtered"
+    scan_topic: "/scan"
+    depth_topic: "/camera/depth/image_raw"
+    use_gemini_depth: true
+    gimbal_joint_topic: "/gimbal/joint_states"
+    joy_topic: "/joy"
+    manual_override_hold_s: 2.0
+    detection_timeout_s: 0.4
+    sensor_timeout_s: 1.0
+
+    # Mono camera approximate focal length at 640x480 (~60-65 deg HFOV)
+    # Refine after calibrating the stock USB mono cam if desired.
+    mono_fx_px: 520.0
+    mono_fy_px: 520.0
+    # Gemini 2 calibrated RGB/registered-depth intrinsics (docs/handoff.md)
+    depth_fx: 518.6
+    depth_cx: 317.2
+
+    # Odom-frame tracker & ReID
+    acquire_frames: 3
+    coast_timeout_s: 1.2
+    search_timeout_s: 5.0
+    max_assoc_dist_m: 1.35
+    min_appearance_sim: 0.42
+
+    # 2-DOF PWM gimbal servo signs & soft limits (keep synced with base_node!)
+    # Verify on hardware before enabling chassis motion:
+    #   person on LEFT of image -> gimbal must pan LEFT (+REP-103 yaw)
+    #   person ABOVE center     -> gimbal must tilt UP (-REP-103 pitch)
+    gimbal_yaw_center_deg: 90.0
+    gimbal_pitch_center_deg: 90.0
+    gimbal_yaw_sign: -1.0
+    gimbal_pitch_sign: -1.0
+    gimbal_yaw_min_deg: 15.0
+    gimbal_yaw_max_deg: 165.0
+    gimbal_pitch_min_deg: 55.0
+    gimbal_pitch_max_deg: 135.0
+    gimbal_kp_yaw_deg: 16.0
+    gimbal_kp_pitch_deg: 12.0
+    gimbal_target_ey: -0.10
+    gimbal_ff_gain: 0.85
+
+    # Mecanum chassis follower (all /cmd_vel still protected by base_node obstacle_guard)
+    target_distance_m: 1.05
+    distance_deadband_m: 0.15
+    retreat_distance_m: 0.60
+    allow_retreat: true
+    kp_linear: 0.55
+    kp_angular: 1.25
+    strafe_gain: 0.0
+    max_linear_vel: 0.35
+    max_angular_vel: 1.10
+    enable_reactive_sidestep: true

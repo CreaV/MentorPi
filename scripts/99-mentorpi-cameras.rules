@@ -1,0 +1,21 @@
+# Persistent symlink for the stock MentorPi USB monocular camera on the 2-DOF
+# gimbal, preventing /dev/video0 collisions with the Orbbec Gemini 2 UVC nodes.
+#
+# Install on Pi 5:
+#   1. Plug in ONLY the mono USB camera (or check `v4l2-ctl --list-devices` and
+#      `udevadm info -a -n /dev/videoX | grep -E "idVendor|idProduct|index"`).
+#   2. Replace YOUR_VID / YOUR_PID below with the mono camera's real USB IDs
+#      (Gemini 2 is 2bc5:* — NEVER match 2bc5 here!).
+#   3. Copy & reload:
+#        sudo cp scripts/99-mentorpi-cameras.rules /etc/udev/rules.d/
+#        sudo udevadm control --reload-rules && sudo udevadm trigger
+#   4. Verify:
+#        ls -l /dev/mono_cam
+#
+# Tip: Even before installing this rule, you can pass the kernel by-id path
+# directly without editing udev:
+#   ls /dev/v4l/by-id/
+#   ros2 launch mentorpi_bringup follow.launch.py \
+#       mono_cam_device:=/dev/v4l/by-id/usb-XXXX-video-index0
+
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="YOUR_VID", ATTRS{idProduct}=="YOUR_PID", ATTR{index}=="0", SYMLINK+="mono_cam", MODE="0666"

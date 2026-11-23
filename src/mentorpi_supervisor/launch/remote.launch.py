@@ -23,6 +23,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from ament_index_python.packages import get_package_share_directory
 
 
@@ -58,6 +59,10 @@ def generate_launch_description():
         # ExecStart 里给 remote.launch.py 加 with_so101:=true。
         DeclareLaunchArgument('with_so101', default_value='false',
             description='SO-101 arm installed (passed through to base.launch.py)'),
+        DeclareLaunchArgument('with_mono_cam', default_value='false',
+            description='Always-on gimbal mono camera + TF (passed through to base.launch.py)'),
+        DeclareLaunchArgument('mono_cam_device', default_value='/dev/mono_cam',
+            description='Stable V4L2 device path for the gimbal USB camera'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -65,6 +70,8 @@ def generate_launch_description():
             ),
             launch_arguments={
                 'with_so101': LaunchConfiguration('with_so101'),
+                'with_mono_cam': LaunchConfiguration('with_mono_cam'),
+                'mono_cam_device': LaunchConfiguration('mono_cam_device'),
             }.items(),
         ),
 
@@ -73,6 +80,10 @@ def generate_launch_description():
             executable='supervisor_node',
             name='mentorpi_supervisor',
             output='screen',
+            parameters=[{
+                'mono_cam_in_base': ParameterValue(
+                    LaunchConfiguration('with_mono_cam'), value_type=bool),
+            }],
         ),
 
         # ---- bridges ----
@@ -128,6 +139,17 @@ def generate_launch_description():
             output='screen',
             arguments=['messages', '/camera/depth/image_raw',
                        '2.0', '/viewer/depth_raw'],
+            parameters=[{'lazy': True}],
+        ),
+
+        # 云台单目低频预览流 (2Hz, lazy: 没人订阅时零开销)。
+        Node(
+            package='topic_tools',
+            executable='throttle',
+            name='viewer_mono_throttle',
+            output='screen',
+            arguments=['messages', '/mono_cam/image_raw/compressed',
+                       '2.0', '/viewer/mono_compressed'],
             parameters=[{'lazy': True}],
         ),
 

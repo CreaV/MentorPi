@@ -12,8 +12,9 @@ rtabmap on top of the already-running camera streams.
 """
 import os
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -26,6 +27,8 @@ def generate_launch_description():
     robot_xacro = os.path.join(description_dir, 'urdf', 'mentorpi.xacro')
 
     with_so101 = LaunchConfiguration('with_so101')
+    with_mono_cam = LaunchConfiguration('with_mono_cam')
+    mono_cam_device = LaunchConfiguration('mono_cam_device')
 
     return LaunchDescription([
         # SO-101 机械臂已物理安装时置 true: URDF 长出臂 TF 树, 雷达输出
@@ -33,6 +36,14 @@ def generate_launch_description():
         # 未装臂保持 false —— TF/扫描链路与从前完全一致。
         DeclareLaunchArgument('with_so101', default_value='false',
             description='SO-101 arm installed: arm TF tree + lidar rear-sector mask'),
+
+        # 2-DOF 云台 + 原装单目 USB 摄像头共存开关:
+        #   true  = URDF 长出雷达上方跨桥 + 云台 2 自由度 TF, 且常驻启动 /mono_cam/*
+        #   false = 仅 Gemini 2 常驻; supervisor 切 follow 模式时再按需起单目驱动
+        DeclareLaunchArgument('with_mono_cam', default_value='false',
+            description='Always-on gimbal mono camera (/mono_cam/*) + gimbal TF tree'),
+        DeclareLaunchArgument('mono_cam_device', default_value='/dev/mono_cam',
+            description='Stable V4L2 device path for the gimbal USB camera'),
 
         # Fixed geometry comes from xacro. Runtime mode omits base_footprint
         # (EKF owns odom->base_link) and Orbbec-owned camera internal frames.
@@ -44,20 +55,23 @@ def generate_launch_description():
             parameters=[{
                 'robot_description': ParameterValue(
                     Command(['xacro ', robot_xacro, ' runtime_mode:=true',
-                             ' with_so101:=', with_so101]),
+                             ' with_so101:=', with_so101,
+                             ' with_mono_cam:=', with_mono_cam]),
                     value_type=str,
                 ),
             }],
         ),
 
         # Zero-position /joint_states for the wheel joints (no encoder
-        # feedback on this base); without it robot_state_publisher leaves
-        # the four continuous wheel joints out of TF and viewers show a
-        # wheelless robot model. Reads /robot_description topic.
+        # feedback on this base) merged with /gimbal/joint_states from
+        # base_node when the 2-DOF gimbal is present.
         Node(
             package='joint_state_publisher',
             executable='joint_state_publisher',
             name='joint_state_publisher',
+            parameters=[{
+                'source_list': ['/gimbal/joint_states'],
+            }],
         ),
 
         # Serial driver -- /odom 50Hz + /imu/data_raw. odom TF provided by EKF.
@@ -105,6 +119,19 @@ def generate_launch_description():
             executable='camera_watchdog',
             name='camera_watchdog',
             output='screen',
+        ),
+
+        # Optional always-on gimbal monocular camera (/mono_cam/*).
+        # Left off by default so SLAM modes pay zero extra USB/CPU cost;
+        # follow.launch.py starts it on demand unless with_mono_cam:=true.
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(bringup_dir, 'launch', 'mono_camera.launch.py')
+            ),
+            launch_arguments={
+                'video_device': mono_cam_device,
+            }.items(),
+            condition=IfCondition(with_mono_cam),
         ),
 
         # Bounded motion primitives (voice / VLA / agent execution substrate).

@@ -102,6 +102,7 @@ function labelOf(mode) {
     slam_3d: '3D SLAM',
     loc_2d: 'LOC 2D',
     loc_3d: 'LOC 3D',
+    follow: 'FOLLOW',
   })[mode] || mode || '…';
 }
 

@@ -13,6 +13,8 @@
   <!-- with_so101: SO-101 机械臂车载布局。include 放在 if 块内(xacro 惰性求值),
        未启用时不依赖 so101.xacro 存在。 -->
   <xacro:arg name="with_so101" default="false"/>
+  <!-- with_mono_cam: 雷达上方跨桥 + 原装 2-DOF PWM 云台单目 (与直装 Gemini 2 共存). -->
+  <xacro:arg name="with_mono_cam" default="false"/>
 
   <!-- ===== 几何参数（与 base_node.py 同步） ===== -->
   <!-- 有效轴距 (Step 1.2 对墙旋转标定 2026-07-16, k_geom=1.117, 与
@@ -272,6 +274,118 @@
       <parent link="battery_tray_link"/>
       <child link="battery_2s_link"/>
       <origin xyz="0 0 0.015" rpy="0 0 0"/>
+    </joint>
+  </xacro:if>
+
+  <!-- ===== 2-DOF 云台单目(可选, with_mono_cam:=true) =====
+       机械源: mechanical/printable/gimbal_over_lidar_bridge.py。
+       双摄共存方案(无 SO-101 时):
+       - Gemini 2 保持中层甲板直装(z=0.0535, AprilTag 标定外参不动)
+       - 雷达上方跨桥固定在顶板后方 4 个 M4 通孔(x=-0.061, y=±0.008/±0.024),
+         后立柱绕过雷达后缘(x=-0.039), 平台顶面 z=0.113m (高出雷达扫描面
+         z=0.0925m 约 20.5mm), 前向雷达零遮挡。
+       - 云台双自由度关节由 base_node 经 /gimbal/joint_states -> joint_state_publisher
+         实时更新; 注意 PWM 舵机开环有 ~1-2° 误差, 仅用于感知/跟随, 不进 SLAM。 -->
+  <xacro:if value="$(arg with_mono_cam)">
+    <material name="bridge_teal"><color rgba="0.12 0.58 0.54 1"/></material>
+    <material name="gimbal_dark"><color rgba="0.16 0.17 0.20 1"/></material>
+
+    <link name="gimbal_bridge_link">
+      <inertial>
+        <origin xyz="-0.025 0 0.095" rpy="0 0 0"/>
+        <mass value="0.065"/>
+        <inertia ixx="4.5e-5" ixy="0" ixz="0"
+                 iyy="7.0e-5" iyz="0" izz="5.5e-5"/>
+      </inertial>
+      <!-- Base foot bolted to rear 4 M4 holes at x=-0.061, z=0.0575 -->
+      <visual>
+        <origin xyz="-0.061 0 0.0605" rpy="0 0 0"/>
+        <geometry><box size="0.022 0.064 0.006"/></geometry>
+        <material name="bridge_teal"/>
+      </visual>
+      <!-- Twin rear uprights: clear behind lidar rear bound (x=-0.039) -->
+      <visual>
+        <origin xyz="-0.061 0.022 0.0855" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.008 0.050"/></geometry>
+        <material name="bridge_teal"/>
+      </visual>
+      <visual>
+        <origin xyz="-0.061 -0.022 0.0855" rpy="0 0 0"/>
+        <geometry><box size="0.012 0.008 0.050"/></geometry>
+        <material name="bridge_teal"/>
+      </visual>
+      <!-- Top cantilever deck above lidar (bottom z=0.108, top z=0.113) -->
+      <visual>
+        <origin xyz="-0.022 0 0.1105" rpy="0 0 0"/>
+        <geometry><box size="0.090 0.056 0.005"/></geometry>
+        <material name="bridge_teal"/>
+      </visual>
+      <collision>
+        <origin xyz="-0.022 0 0.1105" rpy="0 0 0"/>
+        <geometry><box size="0.090 0.056 0.005"/></geometry>
+      </collision>
+    </link>
+    <joint name="gimbal_bridge_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="gimbal_bridge_link"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+
+    <!-- Yaw (pan) servo centered above lidar at x=0.0, z=0.113 -->
+    <link name="gimbal_yaw_link">
+      <inertial>
+        <origin xyz="0 0 0.018" rpy="0 0 0"/>
+        <mass value="0.055"/>
+        <inertia ixx="1.2e-5" ixy="0" ixz="0" iyy="1.2e-5" iyz="0" izz="1.0e-5"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 0.018" rpy="0 0 0"/>
+        <geometry><box size="0.032 0.036 0.036"/></geometry>
+        <material name="gimbal_dark"/>
+      </visual>
+    </link>
+    <joint name="gimbal_yaw_joint" type="revolute">
+      <parent link="gimbal_bridge_link"/>
+      <child link="gimbal_yaw_link"/>
+      <origin xyz="0.0 0 0.113" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="${-PI/2}" upper="${PI/2}" effort="1.0" velocity="3.0"/>
+    </joint>
+
+    <!-- Pitch (tilt) servo & mono USB camera housing -->
+    <link name="gimbal_pitch_link">
+      <inertial>
+        <origin xyz="0.010 0 0.010" rpy="0 0 0"/>
+        <mass value="0.045"/>
+        <inertia ixx="8.0e-6" ixy="0" ixz="0" iyy="8.0e-6" iyz="0" izz="8.0e-6"/>
+      </inertial>
+      <visual>
+        <origin xyz="0.008 0 0.008" rpy="0 0 0"/>
+        <geometry><box size="0.026 0.038 0.028"/></geometry>
+        <material name="black"/>
+      </visual>
+    </link>
+    <joint name="gimbal_pitch_joint" type="revolute">
+      <parent link="gimbal_yaw_link"/>
+      <child link="gimbal_pitch_link"/>
+      <origin xyz="0 0 0.036" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+      <limit lower="${-PI/3}" upper="${PI/3}" effort="1.0" velocity="3.0"/>
+    </joint>
+
+    <link name="mono_cam_link"/>
+    <joint name="mono_cam_joint" type="fixed">
+      <parent link="gimbal_pitch_link"/>
+      <child link="mono_cam_link"/>
+      <origin xyz="0.022 0 0.008" rpy="0 0 0"/>
+    </joint>
+
+    <!-- ROS REP-103 optical frame: +z forward, +x right, +y down -->
+    <link name="mono_cam_optical_frame"/>
+    <joint name="mono_cam_optical_joint" type="fixed">
+      <parent link="mono_cam_link"/>
+      <child link="mono_cam_optical_frame"/>
+      <origin xyz="0 0 0" rpy="${-PI/2} 0 ${-PI/2}"/>
     </joint>
   </xacro:if>
 

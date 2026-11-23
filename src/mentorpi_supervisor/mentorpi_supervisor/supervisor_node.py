@@ -13,6 +13,7 @@ Modes:
   slam_3d   ros2 launch mentorpi_bringup slam_3d.launch.py [database_path:=...]
   loc_2d    ros2 launch mentorpi_bringup loc_2d.launch.py map_file:=...
   loc_3d    ros2 launch mentorpi_bringup loc_3d.launch.py [database_path:=...]
+  follow    ros2 launch mentorpi_bringup follow.launch.py
 """
 import os
 import signal
@@ -30,7 +31,7 @@ from mentorpi_msgs.srv import SetMode, ListMaps
 from mentorpi_msgs.msg import Buzzer
 
 
-VALID_MODES = {'idle', 'slam_2d', 'slam_3d', 'loc_2d', 'loc_3d'}
+VALID_MODES = {'idle', 'slam_2d', 'slam_3d', 'loc_2d', 'loc_3d', 'follow'}
 
 MAP_DIRS = {
     'loc_2d': Path.home() / 'maps',
@@ -54,7 +55,9 @@ class SupervisorNode(Node):
         super().__init__('mentorpi_supervisor')
 
         self.declare_parameter('enable_startup_chime', True)
+        self.declare_parameter('mono_cam_in_base', False)
         self._enable_chime = self.get_parameter('enable_startup_chime').value
+        self._mono_cam_in_base = bool(self.get_parameter('mono_cam_in_base').value)
 
         # State (guarded by self._lock)
         self._lock = threading.Lock()
@@ -193,6 +196,9 @@ class SupervisorNode(Node):
             # slam_3d 有意义。
             if mode == 'slam_3d' and load_all_nodes:
                 cmd.append('load_all_nodes:=true')
+        elif mode == 'follow' and self._mono_cam_in_base:
+            # base.launch.py 已经常驻拉起 /mono_cam/*, 避免二次抢占 V4L2 设备。
+            cmd.append('start_mono_cam:=false')
 
         self.get_logger().info(f'launching: {" ".join(cmd)}')
         # start_new_session=True puts the launch and all its children in a new

@@ -3,7 +3,7 @@ from rclpy.node import Node
 from rcl_interfaces.msg import SetParametersResult
 from geometry_msgs.msg import Twist, TransformStamped, Quaternion
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import Imu, BatteryState, LaserScan
+from sensor_msgs.msg import Imu, BatteryState, LaserScan, JointState
 from std_msgs.msg import String
 from mentorpi_msgs.msg import Gimbal, MotorStatus, Buzzer
 from rclpy.qos import (qos_profile_sensor_data, QoSProfile,
@@ -213,8 +213,27 @@ class MentorPiBase(Node):
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         self.imu_pub = self.create_publisher(Imu, '/imu/data_raw', 10)
         self.battery_pub = self.create_publisher(BatteryState, '/battery', 10)
+        # 2-DOF PWM 云台无编码器, 以最新下发的指令角估测关节位置, 供
+        # joint_state_publisher (source_list) 合并进 /joint_states -> TF,
+        # 以及 mentorpi_follow 计算目标在 base_link 下的方位角。
+        self.declare_parameter('gimbal_duration_ms', 60)
+        self.declare_parameter('gimbal_yaw_center_deg', 90.0)
+        self.declare_parameter('gimbal_pitch_center_deg', 90.0)
+        # REP-103 约定: yaw=+ 左转 (CCW), pitch=+ 低头 (绕 +y 轴右手定则)。
+        # 按实机舵机安装方向可热调 +1.0 / -1.0。
+        self.declare_parameter('gimbal_yaw_sign', -1.0)
+        self.declare_parameter('gimbal_pitch_sign', -1.0)
+        self.gimbal_duration_ms = int(self.get_parameter('gimbal_duration_ms').value)
+        self.gimbal_yaw_center_deg = float(self.get_parameter('gimbal_yaw_center_deg').value)
+        self.gimbal_pitch_center_deg = float(self.get_parameter('gimbal_pitch_center_deg').value)
+        self.gimbal_yaw_sign = float(self.get_parameter('gimbal_yaw_sign').value)
+        self.gimbal_pitch_sign = float(self.get_parameter('gimbal_pitch_sign').value)
+        self._gimbal_yaw_deg = self.gimbal_yaw_center_deg
+        self._gimbal_pitch_deg = self.gimbal_pitch_center_deg
+        self.gimbal_js_pub = self.create_publisher(JointState, '/gimbal/joint_states', 10)
         self.tf_broadcaster = TransformBroadcaster(self)
         self.create_timer(0.02, self.odom_timer_callback)  # 50 Hz
+        self.create_timer(0.05, self._publish_gimbal_joint_state)  # 20 Hz
         self.create_timer(0.1, self.watchdog_callback)     # 10 Hz cmd_vel timeout check
 
         # Start serial receive thread for IMU data
@@ -500,7 +519,9 @@ class MentorPiBase(Node):
         non_negative = {'accel_limit_linear', 'accel_limit_angular',
                         'guard_stop_distance', 'guard_slow_distance',
                         'guard_scan_timeout', 'guard_ignore_radius',
-                        'guard_depth_stop_distance', 'guard_depth_offset_x'}
+                        'guard_depth_stop_distance', 'guard_depth_offset_x',
+                        'gimbal_yaw_center_deg', 'gimbal_pitch_center_deg'}
+        signed_floats = {'gimbal_yaw_sign', 'gimbal_pitch_sign'}
         for p in params:
             if p.name == 'obstacle_guard':
                 if not isinstance(p.value, bool):
@@ -508,6 +529,20 @@ class MentorPiBase(Node):
                         successful=False, reason='obstacle_guard must be a bool')
                 self.obstacle_guard = p.value
                 self.get_logger().info(f'param obstacle_guard -> {p.value}')
+                continue
+            if p.name == 'gimbal_duration_ms':
+                if not isinstance(p.value, int) or p.value < 10 or p.value > 2000:
+                    return SetParametersResult(
+                        successful=False, reason='gimbal_duration_ms must be int in [10, 2000]')
+                self.gimbal_duration_ms = p.value
+                self.get_logger().info(f'param gimbal_duration_ms -> {p.value}')
+                continue
+            if p.name in signed_floats:
+                if not isinstance(p.value, (int, float)) or p.value == 0:
+                    return SetParametersResult(
+                        successful=False, reason=f'{p.name} must be non-zero float')
+                setattr(self, p.name, float(p.value))
+                self.get_logger().info(f'param {p.name} -> {float(p.value)}')
                 continue
             if p.name not in positive | non_negative:
                 continue
@@ -711,20 +746,39 @@ class MentorPiBase(Node):
                 self._applied_cmd = (0.0, 0.0, 0.0)
                 self.set_motor_speed([[1, 0], [2, 0], [3, 0], [4, 0]])
 
+    def _publish_gimbal_joint_state(self):
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.name = ['gimbal_yaw_joint', 'gimbal_pitch_joint']
+        yaw_rad = math.radians(
+            (self._gimbal_yaw_deg - self.gimbal_yaw_center_deg) * self.gimbal_yaw_sign)
+        pitch_rad = math.radians(
+            (self._gimbal_pitch_deg - self.gimbal_pitch_center_deg) * self.gimbal_pitch_sign)
+        msg.position = [yaw_rad, pitch_rad]
+        self.gimbal_js_pub.publish(msg)
+
     def gimbal_callback(self, msg):
+        def clamp_angle(angle):
+            return max(0.0, min(180.0, float(angle)))
+
         def angle_to_pulse(angle):
-            a = max(0, min(180, angle))
-            return int(500 + (a / 180.0) * 2000)
+            return int(500 + (angle / 180.0) * 2000)
 
-        p_pulse = angle_to_pulse(msg.pitch)
-        y_pulse = angle_to_pulse(msg.yaw)
+        pitch_deg = clamp_angle(msg.pitch)
+        yaw_deg = clamp_angle(msg.yaw)
+        self._gimbal_pitch_deg = pitch_deg
+        self._gimbal_yaw_deg = yaw_deg
 
-        duration_ms = 100
+        p_pulse = angle_to_pulse(pitch_deg)
+        y_pulse = angle_to_pulse(yaw_deg)
+
+        duration_ms = max(10, min(2000, int(self.gimbal_duration_ms)))
         # 官方格式: [0x01, dur_lo, dur_hi, count, id, pos_lo, pos_hi, ...]
         data = [0x01, duration_ms & 0xFF, (duration_ms >> 8) & 0xFF, 2]
         data.extend(struct.pack("<BH", 1, p_pulse))
         data.extend(struct.pack("<BH", 2, y_pulse))
         self.send_packet(FUNC_PWM_SERVO, data)
+        self._publish_gimbal_joint_state()
 
 def main(args=None):
     rclpy.init(args=args)
