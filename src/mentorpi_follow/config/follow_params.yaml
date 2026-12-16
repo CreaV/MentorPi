@@ -30,13 +30,15 @@ person_follower:
     detection_timeout_s: 0.4
     sensor_timeout_s: 1.0
 
-    # Mono camera approximate focal length at 640x480 (~60-65 deg HFOV)
-    # Refine after calibrating the stock USB mono cam if desired.
-    mono_fx_px: 520.0
-    mono_fy_px: 520.0
+    # Mono camera approximate focal length at 640x480 (~80 deg HFOV, measured
+    # against Gemini 2 fx=518.6 on 2026-12-16 icSpring 32e6:9005 focused frames)
+    mono_fx_px: 400.0
+    mono_fy_px: 400.0
     # Gemini 2 calibrated RGB/registered-depth intrinsics (docs/handoff.md)
     depth_fx: 518.6
     depth_cx: 317.2
+    # MS200 lidar X offset in base_link (-0.052 on dual_cam_lidar_mount v2; -0.012242 stock)
+    lidar_offset_x_m: -0.052
 
     # Odom-frame tracker & ReID
     acquire_frames: 3
@@ -45,14 +47,13 @@ person_follower:
     max_assoc_dist_m: 1.35
     min_appearance_sim: 0.42
 
-    # 2-DOF PWM gimbal servo signs & soft limits (keep synced with base_node!)
-    # Verify on hardware before enabling chassis motion:
-    #   person on LEFT of image -> gimbal must pan LEFT (+REP-103 yaw)
-    #   person ABOVE center     -> gimbal must tilt UP (-REP-103 pitch)
+    # 2-DOF PWM gimbal servo signs & soft limits (verified on hardware 2026-12-16!)
+    #   yaw 90->125° = pan LEFT (+REP-103 yaw)  -> gimbal_yaw_sign = +1.0
+    #   pitch 90->65° = tilt UP (-REP-103 pitch) -> gimbal_pitch_sign = +1.0
     gimbal_yaw_center_deg: 90.0
     gimbal_pitch_center_deg: 90.0
-    gimbal_yaw_sign: -1.0
-    gimbal_pitch_sign: -1.0
+    gimbal_yaw_sign: 1.0
+    gimbal_pitch_sign: 1.0
     gimbal_yaw_min_deg: 15.0
     gimbal_yaw_max_deg: 165.0
     gimbal_pitch_min_deg: 55.0

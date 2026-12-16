@@ -66,6 +66,7 @@ class PersonFollowerNode(Node):
         self.declare_parameter('use_gemini_depth', True)
         self.declare_parameter('gimbal_joint_topic', '/gimbal/joint_states')
         self.declare_parameter('joy_topic', '/joy')
+        self.declare_parameter('joy_rb_button', 5)
         self.declare_parameter('manual_override_hold_s', 2.0)
         self.declare_parameter('detection_timeout_s', 0.4)
         self.declare_parameter('sensor_timeout_s', 1.0)
@@ -75,6 +76,7 @@ class PersonFollowerNode(Node):
         self.declare_parameter('mono_fy_px', 520.0)
         self.declare_parameter('depth_fx', 518.6)
         self.declare_parameter('depth_cx', 317.2)
+        self.declare_parameter('lidar_offset_x_m', -0.052)
 
         # Tracker
         self.declare_parameter('acquire_frames', 3)
@@ -86,8 +88,8 @@ class PersonFollowerNode(Node):
         # Gimbal servo
         self.declare_parameter('gimbal_yaw_center_deg', 90.0)
         self.declare_parameter('gimbal_pitch_center_deg', 90.0)
-        self.declare_parameter('gimbal_yaw_sign', -1.0)
-        self.declare_parameter('gimbal_pitch_sign', -1.0)
+        self.declare_parameter('gimbal_yaw_sign', 1.0)
+        self.declare_parameter('gimbal_pitch_sign', 1.0)
         self.declare_parameter('gimbal_yaw_min_deg', 15.0)
         self.declare_parameter('gimbal_yaw_max_deg', 165.0)
         self.declare_parameter('gimbal_pitch_min_deg', 55.0)
@@ -113,10 +115,12 @@ class PersonFollowerNode(Node):
         self._det_timeout = float(p('detection_timeout_s').value)
         self._sensor_timeout = float(p('sensor_timeout_s').value)
         self._override_hold = float(p('manual_override_hold_s').value)
+        self._joy_rb_button = int(p('joy_rb_button').value)
 
         self._range_fusion = RangeFusion(
             depth_fx=float(p('depth_fx').value),
             depth_cx=float(p('depth_cx').value),
+            lidar_offset_x_m=float(p('lidar_offset_x_m').value),
             mono_fy_px=float(p('mono_fy_px').value),
         )
         self._tracker = PersonTracker(
@@ -265,9 +269,11 @@ class PersonFollowerNode(Node):
                 break
 
     def _joy_cb(self, msg: Joy):
-        # Any significant stick deflection or RB hold yields control to human operator
-        active_stick = any(abs(a) > 0.15 for a in msg.axes[:4])
-        rb_held = len(msg.buttons) > 7 and bool(msg.buttons[7])
+        # Any significant stick deflection (axes 0,1,3,4 on Xbox360; skip triggers 2,5)
+        # or RB button hold yields control to human operator.
+        stick_axes = [msg.axes[i] for i in (0, 1, 3, 4) if i < len(msg.axes)]
+        active_stick = any(abs(a) > 0.15 for a in stick_axes)
+        rb_held = len(msg.buttons) > self._joy_rb_button and bool(msg.buttons[self._joy_rb_button])
         if active_stick or rb_held:
             self._manual_override_until = time.monotonic() + self._override_hold
 

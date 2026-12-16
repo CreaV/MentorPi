@@ -220,9 +220,11 @@ class MentorPiBase(Node):
         self.declare_parameter('gimbal_yaw_center_deg', 90.0)
         self.declare_parameter('gimbal_pitch_center_deg', 90.0)
         # REP-103 约定: yaw=+ 左转 (CCW), pitch=+ 低头 (绕 +y 轴右手定则)。
-        # 按实机舵机安装方向可热调 +1.0 / -1.0。
-        self.declare_parameter('gimbal_yaw_sign', -1.0)
-        self.declare_parameter('gimbal_pitch_sign', -1.0)
+        # 2026-12-16 实机云台 5 帧抓图标定 (PWM 1=pitch, 2=yaw 对调确认后):
+        #   yaw 90->125° = 向左转 (+yaw) -> gimbal_yaw_sign = +1.0
+        #   pitch 90->65° = 抬头 (-pitch), 90->125° = 低头 (+pitch) -> gimbal_pitch_sign = +1.0
+        self.declare_parameter('gimbal_yaw_sign', 1.0)
+        self.declare_parameter('gimbal_pitch_sign', 1.0)
         self.gimbal_duration_ms = int(self.get_parameter('gimbal_duration_ms').value)
         self.gimbal_yaw_center_deg = float(self.get_parameter('gimbal_yaw_center_deg').value)
         self.gimbal_pitch_center_deg = float(self.get_parameter('gimbal_pitch_center_deg').value)
@@ -236,12 +238,14 @@ class MentorPiBase(Node):
         self.create_timer(0.05, self._publish_gimbal_joint_state)  # 20 Hz
         self.create_timer(0.1, self.watchdog_callback)     # 10 Hz cmd_vel timeout check
 
-        # Start serial receive thread for IMU data
+        # Start serial receive thread for IMU/battery data (also handles late
+        # USB plug-in: _recv_loop idles while self.ser is None until watchdog
+        # reconnects).
         if self.ser:
             time.sleep(0.5)  # let STM32 settle after port open
-            self._recv_thread = threading.Thread(target=self._recv_loop, daemon=True)
-            self._recv_thread.start()
-            self.get_logger().info("IMU receive thread started")
+        self._recv_thread = threading.Thread(target=self._recv_loop, daemon=True)
+        self._recv_thread.start()
+        self.get_logger().info("IMU/battery receive thread started")
 
     def _recv_loop(self):
         """Background thread: parse incoming packets from STM32."""

@@ -193,6 +193,20 @@ class TestDualLoopController(unittest.TestCase):
         self.assertLessEqual(g.yaw_deg, ctrl.gimbal_yaw_max_deg)
         self.assertGreaterEqual(g.pitch_deg, ctrl.gimbal_pitch_min_deg)
 
+    def test_verified_hardware_positive_gimbal_signs(self):
+        """Verified 2026-12-16 hardware signs (+1/+1): person left -> yaw>90, person high -> pitch<90."""
+        ctrl = DualLoopFollowController(gimbal_yaw_sign=1.0, gimbal_pitch_sign=1.0)
+        rf = RangeFusion()
+        tracker = PersonTracker(rf, acquire_frames=1)
+        tracker.start()
+        odom = OdomPose(0.0, 0.0, 0.0)
+        scan = make_scan([(math.radians(20.0), math.radians(4.0), 1.8)])
+        # Person on LEFT (cx=120) and ABOVE center (cy=80)
+        est = tracker.step(1.0, [make_det(120.0, cy=80.0)], odom, 0.0, scan=scan)
+        g, _ = ctrl.compute(est, dt=0.05, robot_wz_rad=0.0, scan=scan)
+        self.assertGreater(g.yaw_deg, 90.0)    # pan left
+        self.assertLess(g.pitch_deg, 90.0)     # tilt up
+
     def test_search_mode_stops_forward_and_sweeps_gimbal(self):
         ctrl = DualLoopFollowController()
         from mentorpi_follow.types import TargetEstimate

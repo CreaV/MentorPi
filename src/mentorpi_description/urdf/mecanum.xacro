@@ -175,11 +175,20 @@
   <joint name="laser_joint" type="fixed">
     <parent link="base_link"/>
     <child link="laser_frame"/>
-    <!-- Recovered vendor-CAD transform from mecanum.pre_calibration.xacro.
-         base_link is 50.5 mm above ground; lidar_Link.STL spans z=-35..0 mm.
-         This places both the chassis top and lidar bottom at 108.001 mm and
-         laser_frame at 143.001 mm above ground: direct mount, no tower. -->
-    <origin xyz="-0.012242 0 0.092501" rpy="0 0 0"/>
+    <xacro:unless value="$(arg with_mono_cam)">
+      <!-- Recovered vendor-CAD transform from mecanum.pre_calibration.xacro.
+           base_link is 50.5 mm above ground; lidar_Link.STL spans z=-35..0 mm.
+           This places both the chassis top and lidar bottom at 108.001 mm and
+           laser_frame at 143.001 mm above ground: direct mount, no tower. -->
+      <origin xyz="-0.012242 0 0.092501" rpy="0 0 0"/>
+    </xacro:unless>
+    <xacro:if value="$(arg with_mono_cam)">
+      <!-- Swapped v2 dual-cam mount (mechanical/printable/dual_cam_lidar_mount.py):
+           MS200 raised onto rear tower (deck top z=0.152 m -> laser_frame z=0.187 m,
+           237.5 mm above ground) and shifted back to x=-0.052 m: 360-deg zero lidar
+           occlusion AND zero interference with front 2-DOF gimbal yaw/pitch FOV. -->
+      <origin xyz="-0.052 0 0.187" rpy="0 0 0"/>
+    </xacro:if>
   </joint>
 
 
@@ -277,13 +286,13 @@
     </joint>
   </xacro:if>
 
-  <!-- ===== 2-DOF 云台单目(可选, with_mono_cam:=true) =====
-       机械源: mechanical/printable/gimbal_over_lidar_bridge.py。
-       双摄共存方案(无 SO-101 时):
+  <!-- ===== 2-DOF 云台单目 + 高位后置雷达一体化支架(可选, with_mono_cam:=true) =====
+       机械源: mechanical/printable/dual_cam_lidar_mount.py (v2 互换布局)。
        - Gemini 2 保持中层甲板直装(z=0.0535, AprilTag 标定外参不动)
-       - 雷达上方跨桥固定在顶板后方 4 个 M4 通孔(x=-0.061, y=±0.008/±0.024),
-         后立柱绕过雷达后缘(x=-0.039), 平台顶面 z=0.113m (高出雷达扫描面
-         z=0.0925m 约 20.5mm), 前向雷达零遮挡。
+       - 2-DOF 云台前置在顶板前方(x=-0.005, z=0.0625), 镜头离地 ~157mm,
+         支持水平 ±110° 旋转 + 俯仰 ±45°, 前向 180°+ 视野零遮挡
+       - MS200 雷达架高后移至后方塔架(x=-0.052, laser_frame z=0.187, 离地 237.5mm),
+         高于云台最大抬头包络 ~49mm -> 360° 全向零遮挡!
        - 云台双自由度关节由 base_node 经 /gimbal/joint_states -> joint_state_publisher
          实时更新; 注意 PWM 舵机开环有 ~1-2° 误差, 仅用于感知/跟随, 不进 SLAM。 -->
   <xacro:if value="$(arg with_mono_cam)">
@@ -292,37 +301,24 @@
 
     <link name="gimbal_bridge_link">
       <inertial>
-        <origin xyz="-0.025 0 0.095" rpy="0 0 0"/>
-        <mass value="0.065"/>
-        <inertia ixx="4.5e-5" ixy="0" ixz="0"
-                 iyy="7.0e-5" iyz="0" izz="5.5e-5"/>
+        <origin xyz="-0.035 0 0.095" rpy="0 0 0"/>
+        <mass value="0.095"/>
+        <inertia ixx="1.1e-4" ixy="0" ixz="0"
+                 iyy="1.2e-4" iyz="0" izz="8.0e-5"/>
       </inertial>
-      <!-- Base foot bolted to rear 4 M4 holes at x=-0.061, z=0.0575 -->
+      <!-- Real CAD mesh exported from mechanical/printable/dual_cam_lidar_mount.py.
+           CAD local origin = chassis (-61.0, 0.0, 57.5) mm. -->
       <visual>
-        <origin xyz="-0.061 0 0.0605" rpy="0 0 0"/>
-        <geometry><box size="0.022 0.064 0.006"/></geometry>
-        <material name="bridge_teal"/>
-      </visual>
-      <!-- Twin rear uprights: clear behind lidar rear bound (x=-0.039) -->
-      <visual>
-        <origin xyz="-0.061 0.022 0.0855" rpy="0 0 0"/>
-        <geometry><box size="0.012 0.008 0.050"/></geometry>
-        <material name="bridge_teal"/>
-      </visual>
-      <visual>
-        <origin xyz="-0.061 -0.022 0.0855" rpy="0 0 0"/>
-        <geometry><box size="0.012 0.008 0.050"/></geometry>
-        <material name="bridge_teal"/>
-      </visual>
-      <!-- Top cantilever deck above lidar (bottom z=0.108, top z=0.113) -->
-      <visual>
-        <origin xyz="-0.022 0 0.1105" rpy="0 0 0"/>
-        <geometry><box size="0.090 0.056 0.005"/></geometry>
+        <origin xyz="-0.061 0 0.0575" rpy="0 0 0"/>
+        <geometry>
+          <mesh filename="package://mentorpi_description/meshes/accessories/dual_cam_lidar_mount.stl"
+                scale="0.001 0.001 0.001"/>
+        </geometry>
         <material name="bridge_teal"/>
       </visual>
       <collision>
-        <origin xyz="-0.022 0 0.1105" rpy="0 0 0"/>
-        <geometry><box size="0.090 0.056 0.005"/></geometry>
+        <origin xyz="-0.052 0 0.105" rpy="0 0 0"/>
+        <geometry><box size="0.062 0.074 0.095"/></geometry>
       </collision>
     </link>
     <joint name="gimbal_bridge_joint" type="fixed">
@@ -331,7 +327,7 @@
       <origin xyz="0 0 0" rpy="0 0 0"/>
     </joint>
 
-    <!-- Yaw (pan) servo centered above lidar at x=0.0, z=0.113 -->
+    <!-- Yaw (pan) servo on front base plate at x=-0.005, z=0.0625 -->
     <link name="gimbal_yaw_link">
       <inertial>
         <origin xyz="0 0 0.018" rpy="0 0 0"/>
@@ -347,7 +343,7 @@
     <joint name="gimbal_yaw_joint" type="revolute">
       <parent link="gimbal_bridge_link"/>
       <child link="gimbal_yaw_link"/>
-      <origin xyz="0.0 0 0.113" rpy="0 0 0"/>
+      <origin xyz="-0.005 0 0.0625" rpy="0 0 0"/>
       <axis xyz="0 0 1"/>
       <limit lower="${-PI/2}" upper="${PI/2}" effort="1.0" velocity="3.0"/>
     </joint>

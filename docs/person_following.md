@@ -73,15 +73,17 @@
 
 ## 3. 双摄共存机制
 
-### 3.1 机械共存：雷达上方悬臂跨桥
+### 3.1 机械共存：前置云台 + 高位后置雷达一体化支架（v2 互换布局）
 
-- **参数化 CAD 源**：`mechanical/printable/gimbal_over_lidar_bridge.py`
+- **参数化 CAD 源**：`mechanical/printable/dual_cam_lidar_mount.py`（已导出 `.step`、`stl/dual_cam_lidar_mount.stl`、三视图快照 `snapshots/dual_cam_lidar_mount_iso.png`，并同步到 `src/mentorpi_description/meshes/accessories/dual_cam_lidar_mount.stl`）
 - **几何间隙校验**：`mechanical/measurements/check_gimbal_bridge_clearance.py`
-- **关键几何约束**：
-  - 固定在顶板后方 4 个现成 M4 通孔（`x=-61 mm, y=±8/±24 mm`），与 `so101_deck_plate.py` 同源。
-  - 双立柱位于雷达后方（距雷达后缘 >15 mm），**前向雷达 0° 遮挡**；仅在正后方 180° 附近各自投下窄影。
-  - 平台底面 `z=108 mm`（加强筋底 `z=103 mm`），高出雷达顶面（`z=92.5 mm`）**10.5 mm**；前端止于 `x=+23 mm`，完全在 Gemini 2 光学中心（`x=101.7 mm`）之后，不进双目视野。
-  - **打印前卡尺复核**：实测原装云台底座 M3 孔距，必要时调整脚本顶部的 `GIMBAL_MOUNT_DX / DY` 后重新导出 STEP/STL。
+- **关键几何优势**：
+  - 单件 3D 打印（`98×74×94.5 mm`，40% PETG 约 66.6 g），固定在顶板后方 4 个现成 M4 通孔（`x=-61 mm, y=±8/±24 mm`），4 颗沉头孔均在双立柱内侧完全敞开。
+  - **2-DOF 云台前置低位**（`x=-5 mm, z=62.5 mm`，单目镜头离地 `~157 mm`）：支持水平 ±90°+ 旋转与俯仰 ±45°，雷达塔架位于云台后方 45+ mm，**前向 180°+ 视野零遮挡**。
+  - **MS200 雷达架高后移**（`x=-52 mm`，平台顶 `z=152 mm` → 扫描面 `z=187 mm`，离地 `237.5 mm`）：扫描面高出云台最大抬头包络 **51.9 mm**，**360° 全向雷达 0.00° 遮挡**。
+  - **Gemini 2 原位不动**（中层甲板直装 `x=101.7 mm, z=53.5 mm`，免重做 AprilTag 外参标定）。
+  - `mecanum.xacro` 已在 `with_mono_cam:=true` 分支自动切换 `laser_joint` 到 `xyz="-0.052 0 0.187"`，`follow_params.yaml` 同步 `lidar_offset_x_m: -0.052`。
+  - **打印前卡尺复核**：核对原装云台底座 M3 孔距（已预留 28/42 mm 双组 M3 长圆槽）与 MS200 底座 M3 槽距（`y=±16 mm`）。
 
 ### 3.2 USB / Topic / TF 共存
 

@@ -38,9 +38,9 @@ CHASSIS_TOP_Z = 57.5
 LIDAR_TOP_Z = 92.5
 ANCHOR_X = -61.0
 
-# Rear base foot (bolts to the verified 4 rear M4 through-holes)
+# Rear base foot (bolts to the verified 4 rear M4 through-holes at y=±8, ±24 mm)
 FOOT_X = 22.0
-FOOT_Y = 64.0
+FOOT_Y = 74.0
 FOOT_Z = 6.0
 M4_CLEARANCE = 4.5
 M4_CBORE_D = 8.5
@@ -48,36 +48,32 @@ M4_CBORE_DEPTH = 3.0
 # Hole Y positions match mechanical/printable/so101_deck_plate.py
 CHASSIS_HOLES_Y = (-24.0, -8.0, 8.0, 24.0)
 
-# Twin rear uprights behind lidar (lidar rear bound x=-39.045 -> 16 mm gap)
+# Twin rear uprights outboard of all 4 M4 holes (inner face y=±29.5 mm leaves
+# unobstructed vertical hex-key access to outer counterbores at y=±24±4.25 mm)
+# and behind lidar rear bound (x=-39.045 -> 16 mm horizontal gap).
 UPRIGHT_X = 12.0
-UPRIGHT_Y = 8.0
-UPRIGHT_OFFSET_Y = 22.0        # centerlines at y=±22 mm (leaves 36 mm center cable window)
+UPRIGHT_Y = 7.0
+UPRIGHT_OFFSET_Y = 33.0        # y=±29.5..±36.5 mm (sits inside top plate y=±43.5 mm)
 DECK_BOTTOM_Z = 108.0          # 15.5 mm above lidar top (z=92.5 mm)
 DECK_THICKNESS = 5.0           # deck top at z=113.0 mm
 UPRIGHT_H = DECK_BOTTOM_Z - (CHASSIS_TOP_Z + FOOT_Z)  # 44.5 mm
 
-# Side stiffening gussets along uprights (rear side only, never encroaching lidar)
-GUSSET_X = 6.0
-GUSSET_Y = 8.0
-GUSSET_H = 14.0
-
-# Top cantilever gimbal platform: spans chassis x=-67..+23 mm, y=±28 mm
-# Gimbal yaw axis sits at chassis x=0.0 mm (local x=+61.0 mm), right over lidar center.
+# Top cantilever gimbal platform: spans chassis x=-67..+23 mm, y=±36.5 mm
+# Flush with uprights for a continuous load path; gimbal yaw axis at chassis x=0.0 mm.
 DECK_X_MIN_CHASSIS = -67.0
 DECK_X_MAX_CHASSIS = 23.0
-DECK_Y = 56.0
+DECK_Y = 73.0
 GIMBAL_CENTER_X_CHASSIS = 0.0
 
 # Stock 2-DOF PWM gimbal base mounting pattern (PROVISIONAL — caliper-check!)
-# Includes 4x M3 slots (X-elongated) + central wire pass-through hole.
+# Inner (28 mm Y) & outer (42 mm Y) M3 X-slots with 3.6 mm solid wall between them.
 M3_SLOT_W = 3.4
 M3_SLOT_LEN = 9.0
 GIMBAL_MOUNT_DX = 14.0         # nominal 28 mm X spacing (slots cover 22..34 mm)
-GIMBAL_MOUNT_DY = 14.0         # nominal 28 mm Y spacing
-# Secondary wider M3 slot pair for wider metal servo horn/bracket bases (~36 mm Y)
-GIMBAL_WIDE_DY = 18.0
+GIMBAL_MOUNT_DY = 14.0         # inner Y spacing 28 mm
+GIMBAL_WIDE_DY = 21.0          # outer Y spacing 42 mm (>=3.6 mm wall to inner slot)
 CABLE_SLOT_X = 12.0
-CABLE_SLOT_Y = 16.0
+CABLE_SLOT_Y = 18.0
 
 
 def slot_x(length: float, width: float, height: float):
@@ -120,25 +116,23 @@ def gen_step():
     ).moved(Location((deck_cx_local, 0.0, deck_z_local)))
     part += deck
 
-    # Twin underside cantilever ribs along the deck edges (bottom z=103 mm, still >10 mm above lidar!)
+    # Twin underside cantilever ribs aligned directly with the uprights (bottom z=103 mm)
     rib_h = 5.0
-    rib_w = 4.5
-    rib_len = deck_len_x - 4.0
+    rib_w = UPRIGHT_Y
+    rib_len = deck_len_x - 2.0
     for sign in (-1.0, 1.0):
         rib = Box(
             rib_len, rib_w, rib_h,
             align=(Align.CENTER, Align.CENTER, Align.MAX),
-        ).moved(Location((deck_cx_local, sign * (DECK_Y / 2.0 - rib_w / 2.0), deck_z_local)))
+        ).moved(Location((deck_cx_local, sign * UPRIGHT_OFFSET_Y, deck_z_local)))
         part += rib
 
-    # Chassis anchor M4 through-holes + counterbores
+    # Chassis anchor M4 through-holes + top counterbores (all 4 clear of uprights!)
     for y in CHASSIS_HOLES_Y:
         hole = Cylinder(M4_CLEARANCE / 2.0, FOOT_Z + 2.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
         part -= hole.moved(Location((0.0, y, -1.0)))
-        # Only counterbore inner two holes if outer ones lie under uprights
-        if abs(y) < UPRIGHT_OFFSET_Y - UPRIGHT_Y / 2.0 - 2.0:
-            cb = Cylinder(M4_CBORE_D / 2.0, M4_CBORE_DEPTH, align=(Align.CENTER, Align.CENTER, Align.MIN))
-            part -= cb.moved(Location((0.0, y, FOOT_Z - M4_CBORE_DEPTH + 0.2)))
+        cb = Cylinder(M4_CBORE_D / 2.0, M4_CBORE_DEPTH, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        part -= cb.moved(Location((0.0, y, FOOT_Z - M4_CBORE_DEPTH + 0.2)))
 
     # Gimbal base M3 mounting slots (centered at chassis x=0.0 -> local x=+61.0)
     gimbal_x_local = GIMBAL_CENTER_X_CHASSIS - ANCHOR_X

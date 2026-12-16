@@ -41,8 +41,8 @@ class DualLoopFollowController:
         # Gimbal calibration & limits (degrees, matching /gimbal/cmd 0..180)
         gimbal_yaw_center_deg: float = 90.0,
         gimbal_pitch_center_deg: float = 90.0,
-        gimbal_yaw_sign: float = -1.0,    # sign linking servo deg delta -> REP-103 +yaw (CCW)
-        gimbal_pitch_sign: float = -1.0,  # sign linking servo deg delta -> REP-103 +pitch (down)
+        gimbal_yaw_sign: float = 1.0,     # verified 2026-12-16: yaw>90 = pan LEFT (+REP-103)
+        gimbal_pitch_sign: float = 1.0,   # verified 2026-12-16: pitch>90 = tilt DOWN (+REP-103)
         gimbal_yaw_min_deg: float = 15.0,
         gimbal_yaw_max_deg: float = 165.0,
         gimbal_pitch_min_deg: float = 55.0,
