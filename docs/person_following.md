@@ -25,7 +25,7 @@
 系统拆分为**感知节点**与**跟踪控制节点**两层，支持纯 Pi 5 本地闭环，也支持把检测节点无缝迁移到局域网 4070S：
 
 ```
-/mono_cam/image_raw (15Hz MJPG)
+/mono_cam/image_raw (BGR8, 15Hz target)
         │
         ▼
 ┌─────────────────────────────────────────┐
@@ -87,7 +87,7 @@
 
 ### 3.2 USB / Topic / TF 共存
 
-- **USB 物理隔离**：Gemini 2 接 Pi USB 3.0（或带独立供电的 USB 3.0 Hub）；单目接 **Pi USB 2.0 口** 并走 `MJPG` 640×480@15fps。
+- **USB 物理隔离**：Gemini 2 接 Pi USB 3.0（或带独立供电的 USB 3.0 Hub）；单目接 **Pi USB 2.0 口**。原装 icSpring 实测仅支持 `YUYV`，配置 640×480@15fps，驱动输出 BGR8，Foxglove 订阅 JPEG 压缩话题。2026-12-20 双摄同时运行时单目实测 6.3fps、Gemini 2 彩色 14.8fps。
 - **设备稳定绑定**：安装 `scripts/99-mentorpi-cameras.rules` 生成 `/dev/mono_cam`（或直接传 `/dev/v4l/by-id/...`），杜绝 `/dev/video0` 与 Gemini 2 抢设备。
 - **Topic 命名空间**：
   - Gemini 2：`/camera/color/*`, `/camera/depth/*`（零改动）
@@ -95,8 +95,9 @@
   - 远程低频预览：`remote.launch.py` 提供 `lazy: True` 的 2Hz `/viewer/mono_compressed`
 - **TF 合并**：`base_node` 以 20Hz 发布 `/gimbal/joint_states`，`base.launch.py` 中的 `joint_state_publisher` 通过 `source_list: ['/gimbal/joint_states']` 与 4 轮零位合并后统一发 `/joint_states`，无冲突。
 - **按需启停 vs 常驻**：
-  - 默认（`with_mono_cam:=false`）：平时 SLAM/idle 零开销，切入 supervisor `follow` 模式时由 `follow.launch.py` 按需启动单目驱动与跟随节点。
-  - 常驻（`with_mono_cam:=true`）：`base.launch.py` 常驻单目与云台 URDF TF；`supervisor_node` 会自动给 `follow.launch.py` 传 `start_mono_cam:=false`，避免二次打开 V4L2 设备。
+  - 直接 CLI launch 默认（`with_mono_cam:=false`）：平时 SLAM/idle 零开销，切入 supervisor `follow` 模式时由 `follow.launch.py` 按需启动单目驱动与跟随节点。
+  - systemd 生产部署默认常驻（`with_mono_cam:=true`）：`base.launch.py` 常驻单目与云台 URDF TF；`supervisor_node` 会自动给 `follow.launch.py` 传 `start_mono_cam:=false`，避免二次打开 V4L2 设备。
+- **DDS 传输**：2026-12-20 实机对比确认默认共享内存路径无消息，而 UDPv4 可收单目、雷达数据。`scripts/mentorpi-remote.service` 设置 `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` 后双摄、深度、雷达、IMU 恢复，后续需验证 SLAM/跟随负载。
 
 ---
 

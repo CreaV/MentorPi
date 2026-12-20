@@ -168,58 +168,18 @@
       "buttonText": "List maps",
       "buttonTooltip": "Switch mode to slam_3d in advanced view to list rtabmap dbs."
     },
-    "Image!depth": {
-      "cameraState": {
-        "distance": 20,
-        "perspective": true,
-        "phi": 60,
-        "target": [
-          0,
-          0,
-          0
-        ],
-        "targetOffset": [
-          0,
-          0,
-          0
-        ],
-        "targetOrientation": [
-          0,
-          0,
-          0,
-          1
-        ],
-        "thetaOffset": 60,
-        "fovy": 45,
-        "near": 0.5,
-        "far": 5000
-      },
-      "topic": "/viewer/depth_raw",
+    "Image!mono": {
+      "cameraState": {},
+      "followMode": "follow-pose",
+      "topic": "/mono_cam/image_raw/compressed",
       "transformMarkers": false,
       "synchronize": false,
       "smooth": false,
       "flipHorizontal": false,
       "flipVertical": false,
       "rotation": 0,
-      "minValue": 300,
-      "maxValue": 4000,
-      "followMode": "follow-pose",
-      "scene": {},
-      "transforms": {},
-      "topics": {},
-      "layers": {},
-      "publish": {
-        "type": "point",
-        "poseTopic": "/move_base_simple/goal",
-        "pointTopic": "/clicked_point",
-        "poseEstimateTopic": "/initialpose",
-        "poseEstimateXDeviation": 0.5,
-        "poseEstimateYDeviation": 0.5,
-        "poseEstimateThetaDeviation": 0.26179939
-      },
-      "imageMode": {
-        "imageTopic": "/camera/color/image_raw/compressed"
-      }
+      "minValue": 0,
+      "maxValue": 10000
     }
   },
   "globalVariables": {},
@@ -231,7 +191,7 @@
     "first": {
       "first": {
         "first": "Image!camera",
-        "second": "Image!depth",
+        "second": "Image!mono",
         "direction": "column",
         "splitPercentage": 55
       },

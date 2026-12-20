@@ -12,13 +12,12 @@ Dependencies (Pi 5):
   sudo apt install -y ros-jazzy-v4l2-camera ros-jazzy-image-transport-plugins
 """
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 
 
-def generate_launch_description():
+def _camera_node(context):
     video_device = LaunchConfiguration('video_device')
     width = LaunchConfiguration('width')
     height = LaunchConfiguration('height')
@@ -27,6 +26,28 @@ def generate_launch_description():
     frame_id = LaunchConfiguration('frame_id')
     camera_info_url = LaunchConfiguration('camera_info_url')
 
+    return [Node(
+        package='v4l2_camera',
+        executable='v4l2_camera_node',
+        name='mono_cam_driver',
+        namespace='mono_cam',
+        output='screen',
+        parameters=[{
+            'video_device': video_device.perform(context),
+            'pixel_format': pixel_format.perform(context),
+            'output_encoding': 'bgr8',
+            'image_size': [
+                int(width.perform(context)),
+                int(height.perform(context)),
+            ],
+            'time_per_frame': [1, int(fps.perform(context))],
+            'camera_frame_id': frame_id.perform(context),
+            'camera_info_url': camera_info_url.perform(context),
+        }],
+    )]
+
+
+def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             'video_device',
@@ -38,8 +59,8 @@ def generate_launch_description():
         DeclareLaunchArgument('fps', default_value='15'),
         DeclareLaunchArgument(
             'pixel_format',
-            default_value='MJPG',
-            description='Hardware-compressed MJPG keeps USB 2.0 bandwidth & Pi CPU low',
+            default_value='YUYV',
+            description='V4L2 pixel format supported by the camera',
         ),
         DeclareLaunchArgument('frame_id', default_value='mono_cam_optical_frame'),
         DeclareLaunchArgument(
@@ -48,23 +69,5 @@ def generate_launch_description():
             description='Optional file:// URL to camera calibration YAML',
         ),
 
-        Node(
-            package='v4l2_camera',
-            executable='v4l2_camera_node',
-            name='mono_cam_driver',
-            namespace='mono_cam',
-            output='screen',
-            parameters=[{
-                'video_device': video_device,
-                'pixel_format': pixel_format,
-                'output_encoding': 'bgr8',
-                'image_size': [
-                    ParameterValue(width, value_type=int),
-                    ParameterValue(height, value_type=int),
-                ],
-                'time_per_frame': [1, ParameterValue(fps, value_type=int)],
-                'camera_frame_id': frame_id,
-                'camera_info_url': camera_info_url,
-            }],
-        ),
+        OpaqueFunction(function=_camera_node),
     ])

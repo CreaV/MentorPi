@@ -21,6 +21,10 @@ Environment=HOME=/home/pi
 # the system 3.12 (jazzy's rclpy C extension is built for 3.12).
 Environment=PATH=/usr/bin:/usr/local/bin:/opt/ros/jazzy/bin
 
+# 2026-12-20 Pi 5: default Fast DDS shared-memory transport stopped
+# delivering camera, lidar and IMU messages. UDPv4 restored all streams.
+Environment=FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+
 # NOTE: do NOT set ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST here. Tried
 # 2026-07-05 to shield DDS from WiFi dropouts; on Jazzy/FastDDS it broke
 # image topics, action results and wedged the supervisor at boot.
@@ -43,7 +47,9 @@ TimeoutStartSec=180
 
 # Use non-login non-interactive bash to avoid sourcing ~/.bashrc (which on this
 # box auto-activates miniforge and breaks rclpy imports).
-ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && source install/setup.bash && exec ros2 launch mentorpi_supervisor remote.launch.py'
+# This robot has both cameras installed; the supervisor reuses the base
+# monocular driver in follow mode.
+ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && source install/setup.bash && exec ros2 launch mentorpi_supervisor remote.launch.py with_mono_cam:=true'
 
 # ros2 launch propagates SIGINT to its children for graceful shutdown.
 KillSignal=SIGINT

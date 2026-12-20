@@ -172,7 +172,7 @@ def generate_launch_description():
                 {'frame_id': 'laser_frame'},
                 {'scan_topic': PythonExpression(
                     ["'/scan_raw' if '", with_so101, "' == 'true' else '/scan'"])},
-                {'port_name': '/dev/ttyUSB0'},
+                {'port_name': '/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0'},
                 {'baudrate': 230400},
                 {'angle_min': 0.0},
                 {'angle_max': 360.0},
