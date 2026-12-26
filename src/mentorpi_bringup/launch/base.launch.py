@@ -11,6 +11,7 @@ available across all modes for live preview. Switching to slam_3d adds
 rtabmap on top of the already-running camera streams.
 """
 import os
+from pathlib import Path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
@@ -19,6 +20,23 @@ from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from ament_index_python.packages import get_package_share_directory
+
+
+JOYSTICK_DEVICE = '/dev/input/js0'
+
+
+def joystick_teleop_parameters():
+    device_id = Path('/sys/class/input') / Path(JOYSTICK_DEVICE).name / 'device/id'
+    try:
+        vendor = (device_id / 'vendor').read_text().strip()
+        product = (device_id / 'product').read_text().strip()
+    except OSError:
+        return {}
+
+    if (vendor, product) == ('2563', '0575'):
+        # Linux joydev: ABS_X, ABS_Y, ABS_Z, ABS_RZ, HAT0X, HAT0Y.
+        return {'axis_rx': 2, 'axis_ry': 3}
+    return {}
 
 
 def generate_launch_description():
@@ -150,6 +168,7 @@ def generate_launch_description():
             executable='joy_linux_node',
             name='joy_node',
             output='screen',
+            parameters=[{'dev': JOYSTICK_DEVICE}],
         ),
 
         # Teleop -- /joy -> /cmd_vel + /gimbal/cmd
@@ -158,6 +177,7 @@ def generate_launch_description():
             executable='teleop_node',
             name='mentorpi_teleop',
             output='screen',
+            parameters=[joystick_teleop_parameters()],
         ),
 
         # MS200 lidar。装臂时改发 /scan_raw, 由下面的 scan_mask 滤波后
