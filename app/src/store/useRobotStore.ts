@@ -680,13 +680,15 @@ function buildDesiredSubscriptions(state: RobotStoreState): Map<string, DesiredS
   }
 
   if (state.mainViewport === 'pointcloud3d') {
-    const is3dMode = state.currentMode === 'slam_3d' || state.currentMode === 'loc_3d';
+    // Only slam_3d launches point_cloud_xyzrgb (/rtabmap/cloud); loc_3d omits
+    // it to save CPU, so loc_3d auto mode should use live /viewer/points_3d.
+    const hasRtabmapCloud = state.currentMode === 'slam_3d';
     let endpoint: (typeof TOPICS)[keyof typeof TOPICS];
     let throttleRate: number;
 
     if (
       state.pointCloudSource === 'rtabmap' ||
-      (state.pointCloudSource === 'auto' && is3dMode)
+      (state.pointCloudSource === 'auto' && hasRtabmapCloud)
     ) {
       endpoint = TOPICS.rtabmapCloud;
       throttleRate = 400;
@@ -746,9 +748,10 @@ function buildDesiredSubscriptions(state: RobotStoreState): Map<string, DesiredS
     });
   };
 
-  // Dual-map subscription: /map in 2D modes, /rtabmap/grid_map in 3D modes,
-  // and BOTH in idle/unknown/follow when viewing the 2D map so whichever publishes renders.
-  const needMapTopic = is2dMode || (state.mainViewport === 'map2d' && !is3dMode);
+  // Dual-map subscription: rtabmap in root namespace publishes its 2D occupancy
+  // grid on /map (and optionally /rtabmap/grid_map when namespaced), so keep
+  // /map subscribed in BOTH 2D and 3D modes as well as whenever viewing map2d.
+  const needMapTopic = is2dMode || is3dMode || state.mainViewport === 'map2d';
   const needRtabmapGridTopic = is3dMode || (state.mainViewport === 'map2d' && !is2dMode);
 
   if (needMapTopic) {
