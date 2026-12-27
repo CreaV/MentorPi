@@ -1,0 +1,49 @@
+{
+  "expo": {
+    "name": "MentorPi",
+    "slug": "mentorpi-remote",
+    "version": "1.0.0",
+    "orientation": "landscape",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#090D12",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mentorpi.remote",
+      "requireFullScreen": true,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true,
+          "NSAllowsArbitraryLoads": true
+        },
+        "NSLocalNetworkUsageDescription": "连接局域网内的 MentorPi 机器人进行遥控与状态显示"
+      }
+    },
+    "android": {
+      "package": "com.mentorpi.remote",
+      "adaptiveIcon": {
+        "backgroundColor": "#090D12",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-screen-orientation",
+        {
+          "initialOrientation": "LANDSCAPE"
+        }
+      ],
+      "expo-image"
+    ]
+  }
+}

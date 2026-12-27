@@ -29,6 +29,8 @@ setup(
     entry_points={
         'console_scripts': [
             'supervisor_node = mentorpi_supervisor.supervisor_node:main',
+            'system_health_node = mentorpi_supervisor.system_health_node:main',
+            'viewer_pointcloud_node = mentorpi_supervisor.viewer_pointcloud_node:main',
         ],
     },
 )

@@ -4,6 +4,9 @@ Remote operation entry point.
 Brings up:
   - base.launch.py             (always-on hardware + Gemini 2)
   - mentorpi_supervisor        (mode switcher: /mode/set, /mode/list_maps, /mode/status)
+  - system_health_node         (/system/health JSON telemetry, controlled by enable_system_health)
+  - viewer_pointcloud_node     (/viewer/points_3d lazy decimated 3D cloud, controlled by enable_viewer_pointcloud)
+  - mentorpi_nav               (/nav/status, /nav/plan, /nav/waypoints 2D autonomous navigation, controlled by enable_nav)
   - foxglove_bridge      :8765 (ws -- desktop Foxglove Studio clients)
   - rosbridge_websocket  :9090 (ws -- AIRE voice skill, live_rerun.py, mobile SPA)
   - web_video_server     :8081 (http MJPEG -- browser <img> tag, needs enable_mobile_spa)
@@ -33,6 +36,9 @@ def generate_launch_description():
     web_dir = os.path.join(supervisor_share, 'web')
 
     enable_mobile_spa = LaunchConfiguration('enable_mobile_spa')
+    enable_system_health = LaunchConfiguration('enable_system_health')
+    enable_viewer_pointcloud = LaunchConfiguration('enable_viewer_pointcloud')
+    enable_nav = LaunchConfiguration('enable_nav')
 
     return LaunchDescription([
         # Foxglove Studio is the primary client and runs by default.
@@ -44,6 +50,12 @@ def generate_launch_description():
         # `enable_mobile_spa:=true`.
         DeclareLaunchArgument('enable_mobile_spa', default_value='false',
             description='Start web_video_server + SPA HTTP server (mobile client)'),
+        DeclareLaunchArgument('enable_system_health', default_value='true',
+            description='Start Raspberry Pi system health publisher (/system/health)'),
+        DeclareLaunchArgument('enable_viewer_pointcloud', default_value='true',
+            description='Start lazy decimated 3D point cloud publisher (/viewer/points_3d)'),
+        DeclareLaunchArgument('enable_nav', default_value='true',
+            description='Start lightweight 2D autonomous navigation node (mentorpi_nav)'),
 
         DeclareLaunchArgument('foxglove_port', default_value='8765',
             description='foxglove_bridge websocket port'),
@@ -84,6 +96,34 @@ def generate_launch_description():
                 'mono_cam_in_base': ParameterValue(
                     LaunchConfiguration('with_mono_cam'), value_type=bool),
             }],
+        ),
+
+        Node(
+            package='mentorpi_supervisor',
+            executable='system_health_node',
+            name='system_health_node',
+            output='screen',
+            condition=IfCondition(enable_system_health),
+        ),
+
+        # 远程 3D 点云预览流 (2.5Hz, <=2400点, lazy: 没人订阅 /viewer/points_3d 时
+        # 自动退订 /camera/depth/points, 零 CPU / 零带宽开销)。
+        Node(
+            package='mentorpi_supervisor',
+            executable='viewer_pointcloud_node',
+            name='viewer_pointcloud_node',
+            output='screen',
+            condition=IfCondition(enable_viewer_pointcloud),
+        ),
+
+        # 轻量 2D 自主导航 + 地图航点管理 (兼容 /map 与 /rtabmap/grid_map,
+        # 空闲时 /cmd_vel 完全静默, 推手柄即时接管取消)。
+        Node(
+            package='mentorpi_nav',
+            executable='nav_node',
+            name='mentorpi_nav',
+            output='screen',
+            condition=IfCondition(enable_nav),
         ),
 
         # ---- bridges ----

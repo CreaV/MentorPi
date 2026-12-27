@@ -9,8 +9,10 @@
 
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>mentorpi_msgs</exec_depend>
   <exec_depend>mentorpi_bringup</exec_depend>
+  <exec_depend>mentorpi_nav</exec_depend>
   <exec_depend>foxglove_bridge</exec_depend>
   <exec_depend>rosbridge_server</exec_depend>
   <exec_depend>web_video_server</exec_depend>
