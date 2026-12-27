@@ -7,6 +7,7 @@ import {
   base64ToBytes,
   decodePointCloud2,
   projectPoint3D,
+  transformCameraLinkToBaseLink,
   transformOpticalToBaseLink,
   turboColorHex,
 } from '../utils/pointCloud3d';
@@ -242,5 +243,35 @@ describe('pointCloud3d utilities', () => {
     expect(projected!.sx).toBeCloseTo(400, 4);
     expect(projected!.sy).toBeCloseTo(200, 4);
     expect(projected!.depth).toBeCloseTo(4.0, 4);
+  });
+
+  it('transforms non-optical camera_* frames with camera_joint extrinsic and culls rx <= 0', () => {
+    const expected = transformCameraLinkToBaseLink(1.2, 0.3, -0.1);
+    const opticalEquiv = transformOpticalToBaseLink(-0.3, 0.1, 1.2);
+    expect(expected.x).toBeCloseTo(opticalEquiv.x, 8);
+    expect(expected.y).toBeCloseTo(opticalEquiv.y, 8);
+    expect(expected.z).toBeCloseTo(opticalEquiv.z, 8);
+
+    // Leading slash + mixed case camera_depth_frame
+    const msg = packPointCloud2(
+      [
+        { x: -0.5, y: 0.0, z: 0.0 }, // behind camera_link (+x forward) -> culled
+        { x: 1.2, y: 0.3, z: -0.1 }, // valid -> transformed via camera_joint
+      ],
+      { frameId: '/Camera_Depth_Frame' },
+    );
+    const decoded = decodePointCloud2(msg);
+    expect(decoded.points).toHaveLength(1);
+    expect(decoded.points[0].x).toBeCloseTo(expected.x, 5);
+    expect(decoded.points[0].y).toBeCloseTo(expected.y, 5);
+    expect(decoded.points[0].z).toBeCloseTo(expected.z, 5);
+
+    // Non-camera frames (e.g. map / base_link) pass through unchanged including negative x
+    const mapMsg = packPointCloud2([{ x: -1.5, y: 0.4, z: 0.2 }], { frameId: 'map' });
+    const mapDecoded = decodePointCloud2(mapMsg);
+    expect(mapDecoded.points).toHaveLength(1);
+    expect(mapDecoded.points[0].x).toBeCloseTo(-1.5, 5);
+    expect(mapDecoded.points[0].y).toBeCloseTo(0.4, 5);
+    expect(mapDecoded.points[0].z).toBeCloseTo(0.2, 5);
   });
 });

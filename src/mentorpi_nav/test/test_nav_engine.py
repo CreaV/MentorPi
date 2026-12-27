@@ -245,6 +245,48 @@ class TestCostmapAndPlanner(unittest.TestCase):
         deep_goal = Pose2D(1.5, 1.5, 0.0)
         self.assertIsNone(plan_path(blocked_cm, Pose2D(0.6, 0.6, 0.0), deep_goal, snap_radius_m=0.25))
 
+    def test_is_path_blocked_projects_forward_and_avoids_near_inflation_self_block(self):
+        # Open 4m x 4m room with a wall obstacle at gx=20, gy=20 (x=1.025, y=1.025).
+        # At y=1.175 (0.15m from obstacle center <= robot_radius 0.17m) cell is INSCRIBED_COST (not LETHAL).
+        data = [0] * (80 * 80)
+        data[20 * 80 + 20] = 100
+        cm = Costmap2D(OccupancyGrid2D(80, 80, 0.05, 0.0, 0.0, data), robot_radius_m=0.17, inflation_radius_m=0.28)
+
+        # 1) Obstacle strictly BEHIND robot along polyline must NOT trigger blocked.
+        path_away = [
+            Pose2D(0.80, 1.175, 0.0),
+            Pose2D(1.025, 1.175, 0.0),  # inscribed cell behind robot
+            Pose2D(1.30, 1.175, 0.0),
+            Pose2D(2.00, 1.175, 0.0),
+        ]
+        robot_past_obstacle = Pose2D(1.22, 1.175, 0.0)
+        self.assertFalse(is_path_blocked(cm, path_away, robot_past_obstacle))
+
+        # 2) Non-lethal inflation cell right in front of robot (< min_clearance_m=0.20m)
+        # while escaping inflation into free space must NOT self-block.
+        robot_in_inflation = Pose2D(1.025, 1.175, math.pi / 2.0)
+        escape_path = [
+            Pose2D(1.025, 1.175, math.pi / 2.0),
+            Pose2D(1.025, 1.275, math.pi / 2.0),  # 0.10m away, still mild/free edge
+            Pose2D(1.025, 2.20, math.pi / 2.0),
+        ]
+        self.assertFalse(is_path_blocked(cm, escape_path, robot_in_inflation))
+
+        # 3) Non-traversable cell >= min_clearance_m (0.20m) ahead MUST trigger blocked.
+        approaching_robot = Pose2D(0.70, 1.175, 0.0)
+        approach_path = [Pose2D(0.70, 1.175, 0.0), Pose2D(1.60, 1.175, 0.0)]
+        self.assertTrue(is_path_blocked(cm, approach_path, approaching_robot))
+
+        # 4) Actual LETHAL cell at >= robot_radius_m (0.17m) ahead (even < 0.20m) MUST trigger blocked.
+        robot_near_lethal = Pose2D(0.84, 1.025, 0.0)  # 0.185m from lethal center (1.025, 1.025)
+        lethal_path = [Pose2D(0.84, 1.025, 0.0), Pose2D(1.50, 1.025, 0.0)]
+        self.assertTrue(is_path_blocked(cm, lethal_path, robot_near_lethal))
+
+        # 5) Single-point path: ignores nearby non-lethal inflation (< 0.20m), blocks lethal or >= 0.20m.
+        self.assertFalse(is_path_blocked(cm, [Pose2D(1.025, 1.175, 0.0)], Pose2D(1.025, 1.25, 0.0)))
+        self.assertTrue(is_path_blocked(cm, [Pose2D(1.025, 1.175, 0.0)], Pose2D(1.025, 1.50, 0.0)))
+        self.assertTrue(is_path_blocked(cm, [Pose2D(1.025, 1.025, 0.0)], Pose2D(1.025, 1.10, 0.0)))
+
 
 class TestClosedLoopNavigation(unittest.TestCase):
     def test_closed_loop_l_shaped_room_navigation_clearance_and_stop_burst(self):
@@ -633,6 +675,150 @@ class TestClosedLoopNavigation(unittest.TestCase):
             burst.append(engine.step(now_s=clock['mono']).cmd_vel)
         self.assertEqual(burst[:STOP_BURST_PACKETS], [(0.0, 0.0, 0.0)] * STOP_BURST_PACKETS)
         self.assertEqual(burst[STOP_BURST_PACKETS:], [None, None])
+
+    def test_mode_change_cancels_nav_and_clears_stale_map_and_tf(self):
+        grid = _make_open_room_grid(60, 60, 0.05)
+        clock = {'mono': 10.0, 'wall': 1735300010.0}
+        engine = NavigationEngine(
+            mono_clock_fn=lambda: clock['mono'],
+            wall_clock_fn=lambda: clock['wall'],
+        )
+        engine.update_map(grid, topic='/rtabmap/grid_map', now_s=clock['mono'])
+        engine.update_map_to_odom(Pose2D(0.0, 0.0, 0.0), now_s=clock['mono'])
+        engine.update_odom_pose(Pose2D(0.8, 1.5, 0.0), now_s=clock['mono'])
+
+        # Initial latched mode 'loc_3d' when prev_mode == 'unknown' preserves active map/TF.
+        self.assertFalse(engine.handle_mode_change('loc_3d'))
+        self.assertTrue(engine.map_ready)
+        self.assertTrue(engine.tf_ready(now_s=clock['mono']))
+
+        # Start navigating, then switch mode to 'idle' -> cancels with stop-burst & clears map/TF!
+        self.assertTrue(engine.start_goal(Pose2D(2.0, 1.5, 0.0), now_s=clock['mono']))
+        self.assertTrue(engine.handle_mode_change('idle'))
+        self.assertEqual(engine.state, 'canceled')
+        self.assertFalse(engine.map_ready)
+        self.assertIsNone(engine.map_topic)
+        self.assertFalse(engine.tf_ready(now_s=clock['mono']))
+        self.assertIn('idle', engine.status_dict(now_s=clock['mono'])['message'])
+
+        burst = []
+        for _ in range(STOP_BURST_PACKETS + 2):
+            clock['mono'] += 0.05
+            burst.append(engine.step(now_s=clock['mono']).cmd_vel)
+        self.assertEqual(burst[:STOP_BURST_PACKETS], [(0.0, 0.0, 0.0)] * STOP_BURST_PACKETS)
+        self.assertEqual(burst[STOP_BURST_PACKETS:], [None, None])
+
+        # Re-populate in slam_2d (idle -> slam_2d does not wipe), start nav, switch to 'follow' ->
+        # cancels SILENTLY (no stop-burst!) so follow controller isn't fought on /cmd_vel.
+        self.assertFalse(engine.handle_mode_change('slam_2d'))
+        engine.update_map(grid, topic='/map', now_s=clock['mono'])
+        engine.update_direct_map_to_base(Pose2D(0.8, 1.5, 0.0), now_s=clock['mono'])
+        self.assertTrue(engine.start_goal(Pose2D(2.0, 1.5, 0.0), now_s=clock['mono']))
+
+        self.assertTrue(engine.handle_mode_change('follow'))
+        self.assertEqual(engine.state, 'canceled')
+        self.assertFalse(engine.map_ready)
+        self.assertFalse(engine.tf_ready(now_s=clock['mono']))
+        clock['mono'] += 0.05
+        self.assertIsNone(engine.step(now_s=clock['mono']).cmd_vel)
+
+        # Direct switch between map modes (loc_3d -> slam_2d) still wipes stale map/TF.
+        self.assertFalse(engine.handle_mode_change('loc_3d'))
+        engine.update_map(grid, topic='/rtabmap/grid_map', now_s=clock['mono'])
+        engine.update_direct_map_to_base(Pose2D(0.8, 1.5, 0.0), now_s=clock['mono'])
+        self.assertTrue(engine.map_ready)
+        self.assertTrue(engine.handle_mode_change('slam_2d'))
+        self.assertFalse(engine.map_ready)
+        self.assertFalse(engine.tf_ready(now_s=clock['mono']))
+
+    def test_idle_to_loc_2d_preserves_early_latched_map_and_reloads_cleanly_via_idle(self):
+        grid_a = _make_open_room_grid(60, 60, 0.05)
+        grid_b = _make_open_room_grid(80, 80, 0.05)
+        clock = {'mono': 20.0, 'wall': 1735300020.0}
+        engine = NavigationEngine(
+            mono_clock_fn=lambda: clock['mono'],
+            wall_clock_fn=lambda: clock['wall'],
+        )
+
+        # Start in idle.
+        engine.handle_mode_change('idle')
+        self.assertFalse(engine.map_ready)
+        self.assertFalse(engine.tf_ready(now_s=clock['mono']))
+
+        # During supervisor_node._start_mode()'s 0.5s settle window, localization_slam_toolbox_node
+        # publishes its single latched /map and map->odom TF BEFORE /mode/status='loc_2d' arrives.
+        engine.update_map(grid_a, topic='/map', now_s=clock['mono'])
+        engine.update_map_to_odom(Pose2D(0.1, 0.2, 0.0), now_s=clock['mono'])
+        engine.update_odom_pose(Pose2D(1.0, 1.0, 0.0), now_s=clock['mono'])
+
+        # /mode/status='loc_2d' arrives 50ms later -> MUST preserve map_ready & tf_ready!
+        self.assertFalse(engine.handle_mode_change('loc_2d'))
+        self.assertTrue(engine.map_ready)
+        self.assertEqual(engine.map_topic, '/map')
+        self.assertTrue(engine.tf_ready(now_s=clock['mono']))
+
+        # Reloading loc_2d (map A -> map B): supervisor emits 'idle' after stopping map A,
+        # which clears map A & TF; then map B latches before 'loc_2d' and is preserved!
+        self.assertTrue(engine.handle_mode_change('idle'))
+        self.assertFalse(engine.map_ready)
+        self.assertFalse(engine.tf_ready(now_s=clock['mono']))
+
+        clock['mono'] += 0.2
+        engine.update_map(grid_b, topic='/map', now_s=clock['mono'])
+        engine.update_map_to_odom(Pose2D(0.0, 0.0, 0.0), now_s=clock['mono'])
+        engine.update_odom_pose(Pose2D(1.5, 1.5, 0.0), now_s=clock['mono'])
+        self.assertFalse(engine.handle_mode_change('loc_2d'))
+        self.assertTrue(engine.map_ready)
+        self.assertTrue(engine.tf_ready(now_s=clock['mono']))
+        self.assertEqual(engine._static_costmap.width, 80)
+
+    def test_idle_map_rebuild_throttling_and_immediate_flush_on_plan(self):
+        grid1 = _make_open_room_grid(60, 60, 0.05)
+        # Second grid adds a solid wall at x=1.5m (gx=30) spanning y=0.5..2.5m.
+        data2 = list(grid1.data)
+        for gy in range(10, 50):
+            data2[gy * 60 + 30] = 100
+        grid2 = OccupancyGrid2D(60, 60, 0.05, 0.0, 0.0, data2)
+
+        clock = {'mono': 100.0, 'wall': 1735300100.0}
+        engine = NavigationEngine(
+            min_map_rebuild_interval_s=2.0,
+            mono_clock_fn=lambda: clock['mono'],
+            wall_clock_fn=lambda: clock['wall'],
+        )
+        engine.update_direct_map_to_base(Pose2D(0.8, 1.5, 0.0), now_s=clock['mono'])
+
+        with mock.patch('mentorpi_nav.nav_node.Costmap2D', wraps=Costmap2D) as cm_cls:
+            # First map always builds immediately.
+            engine.update_map(grid1, topic='/rtabmap/grid_map', now_s=100.0)
+            self.assertEqual(cm_cls.call_count, 1)
+
+            # 2 Hz updates during idle (< 2.0s) are cached as pending without rebuilding Costmap2D.
+            engine.update_map(grid2, topic='/rtabmap/grid_map', now_s=100.5)
+            engine.update_map(grid2, topic='/rtabmap/grid_map', now_s=101.0)
+            engine.update_map(grid2, topic='/rtabmap/grid_map', now_s=101.5)
+            self.assertEqual(cm_cls.call_count, 1)
+
+            # Starting navigation flushes the pending grid immediately before planning!
+            ok = engine.start_goal(Pose2D(2.2, 1.5, 0.0), now_s=101.6)
+            self.assertTrue(ok)
+            self.assertEqual(cm_cls.call_count, 2)
+            # Planned path MUST detour around the wall in grid2 (never pass through gx=30, gy=10..49).
+            for wp in engine.active_path:
+                gx = math.floor(wp.x / 0.05)
+                gy = math.floor(wp.y / 0.05)
+                self.assertFalse(gx == 30 and 10 <= gy < 50, f'path cut through flushed grid2 wall at {wp}')
+
+            # While actively navigating, map updates rebuild immediately (no 2s throttle).
+            engine.update_map(grid1, topic='/rtabmap/grid_map', now_s=102.0)
+            self.assertEqual(cm_cls.call_count, 3)
+
+            # After canceling to idle, updates >= 2.0s apart rebuild, < 2.0s throttle.
+            engine.cancel()
+            engine.update_map(grid2, topic='/rtabmap/grid_map', now_s=102.5)
+            self.assertEqual(cm_cls.call_count, 3)
+            engine.update_map(grid2, topic='/rtabmap/grid_map', now_s=104.1)
+            self.assertEqual(cm_cls.call_count, 4)
 
 
 class TestWaypointStoreAndCommands(unittest.TestCase):

@@ -23,6 +23,7 @@ import { THEME } from '../theme';
 import type { MapInteractionMode, Pose2D } from '../types/app';
 import type { Map2DViewProps } from '../types/components';
 import type { NavWaypoint, OccupancyGridInfo } from '../types/ros';
+import { wrapPi, yawFromQuat } from '../utils/attitude';
 import {
   angleFromDrag,
   mapMetersToPixel,
@@ -34,6 +35,7 @@ import {
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 6.0;
 const WAYPOINT_HIT_RADIUS_PX = 28;
+const LASER_OFFSET_X_M = -0.012242;
 const MONO_FONT = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
 const QUICK_WAYPOINT_NAMES = ['客厅', '充电点', '门口', '书房', '厨房', '阳台'] as const;
@@ -84,6 +86,14 @@ function formatMapSourceShort(topic: string | null): string | null {
     return '2D栅格';
   }
   return topic;
+}
+
+function measureLabelUnits(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    units += text.charCodeAt(i) > 0x2eff ? 1.05 : 0.62;
+  }
+  return units;
 }
 
 export function Map2DView({
@@ -148,6 +158,13 @@ export function Map2DView({
 
   const infoRef = useRef<OccupancyGridInfo | null>(info);
   infoRef.current = info;
+
+  const originYaw = useMemo(
+    () => (info?.origin?.orientation ? yawFromQuat(info.origin.orientation) : 0),
+    [info],
+  );
+  const originYawRef = useRef<number>(originYaw);
+  originYawRef.current = originYaw;
 
   const modeRef = useRef<MapInteractionMode>(interactionMode);
   modeRef.current = interactionMode;
@@ -272,11 +289,11 @@ export function Map2DView({
     if (!Number.isFinite(px) || !Number.isFinite(py)) {
       return null;
     }
-    const svgAngleDeg = (-robotPose.yaw * 180) / Math.PI;
+    const svgAngleDeg = (-(robotPose.yaw - originYaw) * 180) / Math.PI;
     return { px, py, svgAngleDeg };
-  }, [robotPose, info]);
+  }, [robotPose, info, originYaw]);
 
-  // Transform live lidar points from robot frame into map pixel coordinates
+  // Transform live lidar points from laser_frame -> base_link -> map pixel coordinates
   const lidarMapPath = useMemo(() => {
     if (!robotPose || !info || info.resolution <= 0 || lidar.points.length === 0) {
       return '';
@@ -290,8 +307,10 @@ export function Map2DView({
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
         continue;
       }
-      const mx = robotPose.x + pt.x * cosY - pt.y * sinY;
-      const my = robotPose.y + pt.x * sinY + pt.y * cosY;
+      const bx = pt.x + LASER_OFFSET_X_M;
+      const by = pt.y;
+      const mx = robotPose.x + bx * cosY - by * sinY;
+      const my = robotPose.y + bx * sinY + by * cosY;
       const { px, py } = mapMetersToPixel(mx, my, info);
       if (!Number.isFinite(px) || !Number.isFinite(py)) {
         continue;
@@ -336,7 +355,7 @@ export function Map2DView({
       if (!Number.isFinite(px) || !Number.isFinite(py)) {
         continue;
       }
-      const entry = { wp, px, py, angleDeg: (-wp.yaw * 180) / Math.PI };
+      const entry = { wp, px, py, angleDeg: (-(wp.yaw - originYaw) * 180) / Math.PI };
       pins.push(entry);
       byId.set(wp.id, entry);
     }
@@ -376,7 +395,7 @@ export function Map2DView({
       routePolylinePoints: routeCoords.length >= 2 ? routeCoords.join(' ') : '',
       routeBadges: badges,
     };
-  }, [info, waypoints, routeQueueIds]);
+  }, [info, waypoints, routeQueueIds, originYaw]);
 
   const activeGoalPixel = useMemo(() => {
     if (!info || !activeGoalPose) {
@@ -389,10 +408,10 @@ export function Map2DView({
     return {
       px,
       py,
-      angleDeg: (-activeGoalPose.yaw * 180) / Math.PI,
+      angleDeg: (-(activeGoalPose.yaw - originYaw) * 180) / Math.PI,
       label: navStatus?.goal_name ?? '导航目标',
     };
-  }, [info, activeGoalPose, navStatus?.goal_name]);
+  }, [info, activeGoalPose, navStatus?.goal_name, originYaw]);
 
   const draftPixel = useMemo(() => {
     if (!info || !draftPose) {
@@ -405,9 +424,9 @@ export function Map2DView({
     return {
       px,
       py,
-      angleDeg: (-draftPose.yaw * 180) / Math.PI,
+      angleDeg: (-(draftPose.yaw - originYaw) * 180) / Math.PI,
     };
-  }, [info, draftPose]);
+  }, [info, draftPose, originYaw]);
 
   const handleRecenter = useCallback(() => {
     if (!info || !robotMapCoords) {
@@ -574,7 +593,7 @@ export function Map2DView({
         const dy = e.y - placeAnchorScreenRef.current.y;
         const yaw =
           Math.hypot(dx, dy) >= 8
-            ? angleFromDrag(dx, dy)
+            ? wrapPi(angleFromDrag(dx, dy) + originYawRef.current)
             : computeDefaultYaw(placeAnchorMapRef.current);
         setDraftPose({
           x: placeAnchorMapRef.current.x,
@@ -597,7 +616,7 @@ export function Map2DView({
           setDraftPose({
             x: placeAnchorMapRef.current.x,
             y: placeAnchorMapRef.current.y,
-            yaw: angleFromDrag(dx, dy),
+            yaw: wrapPi(angleFromDrag(dx, dy) + originYawRef.current),
           });
         }
       })
@@ -730,19 +749,19 @@ export function Map2DView({
   const rightClear = Math.max(insets.right, 12) + 4;
   const bottomConfirmOffset = Math.max(insets.bottom, 8) + 116;
 
-  // Keep SVG markers visually crisp across any map resolution & zoom level
+  // Keep SVG markers screen-consistent across any map resolution & zoom level
   const screenPxPerMapPx = Math.max(0.05, baseScale * transform.scale);
   const u = 1 / screenPxPerMapPx; // 1 screen pixel expressed in OccupancyGrid pixels
   const robotRadiusMapPx = info
     ? Math.max(0.13 / info.resolution, 9 * u)
     : 4;
-  const lidarStrokeMapPx = clamp(2.8 * u, 0.5, 4);
-  const pathCoreWidth = clamp(2.8 * u, 0.5, 5);
-  const pathGlowWidth = clamp(7.5 * u, 1.2, 12);
-  const routeStrokeWidth = clamp(2.0 * u, 0.4, 4);
-  const pinRadius = clamp(6.5 * u, 1.2, 12);
-  const goalRadius = clamp(8.5 * u, 1.5, 16);
-  const labelFontSize = clamp(10 * u, 2.2, 18);
+  const lidarStrokeMapPx = 2.8 * u;
+  const pathCoreWidth = 2.8 * u;
+  const pathGlowWidth = 7.5 * u;
+  const routeStrokeWidth = 2.0 * u;
+  const pinRadius = 6.5 * u;
+  const goalRadius = 8.5 * u;
+  const labelFontSize = 10.5 * u;
 
   const draftColor =
     interactionMode === 'goal'
@@ -923,7 +942,8 @@ export function Map2DView({
                 {/* 4. Saved waypoints: pin + heading arrow tick + name label pill */}
                 {waypointPins.map(({ wp, px, py, angleDeg }) => {
                   const isSelected = wp.id === selectedWaypointId;
-                  const labelW = Math.max(3.2, wp.name.length * 1.15 + 1.4) * labelFontSize;
+                  const visualUnits = measureLabelUnits(wp.name);
+                  const labelW = Math.max(2.6, visualUnits + 1.2) * labelFontSize;
                   const labelH = labelFontSize * 1.55;
                   const labelY = -(pinRadius + labelH + 2.5 * u);
                   return (
@@ -995,7 +1015,7 @@ export function Map2DView({
 
                 {/* 5. Route queue numbered badges (1, 2, 3...) */}
                 {routeBadges.map((badge) => {
-                  const badgeR = clamp(7.2 * u, 1.4, 13);
+                  const badgeR = 7.2 * u;
                   const bx = badge.px + pinRadius * 1.25;
                   const by = badge.py + pinRadius * 1.05;
                   return (

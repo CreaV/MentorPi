@@ -189,6 +189,22 @@ function isCleanContiguousBase64(b64: string): boolean {
 }
 
 /**
+ * Transform a 3D point from camera_link (REP-103: +x forward, +y left, +z up)
+ * into base_link using the calibrated camera_joint extrinsic.
+ */
+export function transformCameraLinkToBaseLink(
+  xc: number,
+  yc: number,
+  zc: number,
+): { x: number; y: number; z: number } {
+  return {
+    x: CAM_TX + R00 * xc + R01 * yc + R02 * zc,
+    y: CAM_TY + R10 * xc + R11 * yc + R12 * zc,
+    z: CAM_TZ + R20 * xc + R21 * yc + R22 * zc,
+  };
+}
+
+/**
  * Transform a 3D point from Gemini 2 optical frame (+x right, +y down, +z forward)
  * into REP-103 base_link (+x forward, +y left, +z up) via optical->camera_link axes
  * followed by the calibrated camera_joint extrinsic.
@@ -198,17 +214,8 @@ export function transformOpticalToBaseLink(
   yOpt: number,
   zOpt: number,
 ): { x: number; y: number; z: number } {
-  // optical -> camera_link (REP-103)
-  const xc = zOpt;
-  const yc = -xOpt;
-  const zc = -yOpt;
-
-  // camera_link -> base_link (calibrated camera_joint)
-  return {
-    x: CAM_TX + R00 * xc + R01 * yc + R02 * zc,
-    y: CAM_TY + R10 * xc + R11 * yc + R12 * zc,
-    z: CAM_TZ + R20 * xc + R21 * yc + R22 * zc,
-  };
+  // optical -> camera_link (REP-103) -> base_link
+  return transformCameraLinkToBaseLink(zOpt, -xOpt, -yOpt);
 }
 
 export interface DecodePointCloudOptions {
@@ -335,7 +342,9 @@ export function decodePointCloud2(
   const maxRange = options?.maxRange ?? DEFAULT_POINTCLOUD_MAX_RANGE_M;
   const minRangeSq = minRange * minRange;
   const maxRangeSq = maxRange * maxRange;
-  const isOptical = frameId !== null && frameId.toLowerCase().includes('optical');
+  const normFrame = frameId ? frameId.replace(/^\/+/, '').toLowerCase() : '';
+  const isOptical = normFrame.includes('optical');
+  const isCameraLink = !isOptical && normFrame.startsWith('camera_');
   const littleEndian = !msg.is_bigendian;
 
   // Determine byte buffer or fast direct-slice base64 access for huge raw clouds
@@ -417,13 +426,20 @@ export function decodePointCloud2(
     if (isOptical && rz <= 0) {
       continue;
     }
+    if (isCameraLink && rx <= 0) {
+      continue;
+    }
 
     const distSq = rx * rx + ry * ry + rz * rz;
     if (distSq < minRangeSq || distSq > maxRangeSq) {
       continue;
     }
 
-    const pos = isOptical ? transformOpticalToBaseLink(rx, ry, rz) : { x: rx, y: ry, z: rz };
+    const pos = isOptical
+      ? transformOpticalToBaseLink(rx, ry, rz)
+      : isCameraLink
+        ? transformCameraLinkToBaseLink(rx, ry, rz)
+        : { x: rx, y: ry, z: rz };
     const pt: Point3D = { x: pos.x, y: pos.y, z: pos.z };
 
     if (hasPackedRgb && rgbField) {

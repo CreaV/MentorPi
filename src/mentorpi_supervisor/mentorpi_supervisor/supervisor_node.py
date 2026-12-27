@@ -150,6 +150,17 @@ class SupervisorNode(Node):
         try:
             self._stop_active()
             if target != 'idle':
+                # Emit 'idle' once the old mode subprocess is dead and BEFORE
+                # spawning the new one so map/TF consumers clear stale state
+                # without racing a latched /map published during _start_mode()'s
+                # 0.5s settle window (also covers loc_2d map A -> loc_2d map B).
+                emit_intermediate_idle = False
+                with self._lock:
+                    if self._current_mode != 'idle':
+                        self._current_mode = 'idle'
+                        emit_intermediate_idle = True
+                if emit_intermediate_idle:
+                    self._publish_status()
                 self._start_mode(target, request.map_file, request.database_path,
                                  request.load_all_nodes)
             with self._lock:

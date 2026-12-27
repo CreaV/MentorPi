@@ -9,6 +9,7 @@ import {
   buildInitialPoseMsg,
   isNavStateActive,
   mapMetersToPixel,
+  originYawFromInfo,
   pixelToMapMeters,
   poseDistance,
   screenToMapMeters,
@@ -206,5 +207,63 @@ describe('mapCoords & navigation payload utilities', () => {
     expect(onNavCancel).toHaveBeenCalledTimes(1);
 
     ctrl.dispose();
+  });
+
+  it('handles rotated OccupancyGrid origin yaw 1:1 with planner world_to_grid / grid_to_world', () => {
+    const originYaw = Math.PI / 2; // +90 deg CCW rotated grid
+    const rotatedInfo: OccupancyGridInfo = {
+      resolution: 0.05,
+      width: 200,
+      height: 100,
+      origin: {
+        position: { x: 1.0, y: 2.0, z: 0 },
+        orientation: yawToQuaternion(originYaw),
+      },
+    };
+
+    expect(originYawFromInfo(SAMPLE_INFO)).toBe(0);
+    expect(originYawFromInfo(rotatedInfo)).toBeCloseTo(originYaw, 8);
+
+    // A point +1.0m along the grid's +x axis (lx=1, ly=0) sits in world frame at (1, 3)
+    const alongGridX = mapMetersToPixel(1.0, 3.0, rotatedInfo);
+    expect(alongGridX.px).toBeCloseTo(20, 6); // 1.0 / 0.05
+    expect(alongGridX.py).toBeCloseTo(100, 6); // height - 0
+
+    // A point +2.0m along the grid's +y axis (lx=0, ly=2) sits in world frame at (-1, 2)
+    const alongGridY = mapMetersToPixel(-1.0, 2.0, rotatedInfo);
+    expect(alongGridY.px).toBeCloseTo(0, 6);
+    expect(alongGridY.py).toBeCloseTo(60, 6); // 100 - 2.0 / 0.05
+
+    // Round-trip arbitrary world coordinates + screenToMapMeters with rotated origin
+    for (const pt of [
+      { x: 0.25, y: 3.75 },
+      { x: -1.5, y: 5.2 },
+    ]) {
+      const px = mapMetersToPixel(pt.x, pt.y, rotatedInfo);
+      const back = pixelToMapMeters(px.px, px.py, rotatedInfo);
+      expect(back.x).toBeCloseTo(pt.x, 8);
+      expect(back.y).toBeCloseTo(pt.y, 8);
+
+      const sx = 400 + ((px.px / rotatedInfo.width) * 400 - 200);
+      const sy = 200 + ((px.py / rotatedInfo.height) * 200 - 100);
+      const fromScreen = screenToMapMeters(
+        sx,
+        sy,
+        800,
+        400,
+        400,
+        200,
+        { scale: 1, tx: 0, ty: 0 },
+        rotatedInfo,
+      );
+      expect(fromScreen).not.toBeNull();
+      expect(fromScreen!.x).toBeCloseTo(pt.x, 6);
+      expect(fromScreen!.y).toBeCloseTo(pt.y, 6);
+    }
+
+    // angleFromDrag incorporates rotated originYaw and wraps cleanly into [-pi, pi]
+    expect(angleFromDrag(20, 0, Math.PI / 2)).toBeCloseTo(Math.PI / 2, 6);
+    expect(angleFromDrag(0, -20, Math.PI / 2)).toBeCloseTo(-Math.PI, 6);
+    expect(angleFromDrag(0, 20, Math.PI / 2)).toBeCloseTo(0, 6);
   });
 });

@@ -6,7 +6,7 @@ import { useRobotStore } from '../../store/useRobotStore';
 import type { ConnectionPreset, ConnectionState } from '../../types/app';
 import { THEME } from '../../theme';
 
-const BUILTIN_HOSTS = new Set(['192.168.8.117', '192.168.8.118', 'raspberrypi5.local']);
+const BUILTIN_HOSTS = new Set(['192.168.8.116', '192.168.8.117', 'raspberrypi5.local']);
 
 function isBuiltinPreset(preset: ConnectionPreset): boolean {
   return BUILTIN_HOSTS.has(preset.host) && preset.port === 9090;

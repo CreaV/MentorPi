@@ -649,38 +649,97 @@ def plan_path(
     return _densify_world_path(world_pts, goal.yaw, max_segment_m=max_segment_m)
 
 
+def _is_sample_blocked(
+    costmap: Costmap2D,
+    px: float,
+    py: float,
+    robot_pose: Pose2D,
+    min_clearance_m: float,
+) -> bool:
+    gx, gy = costmap.world_to_grid(px, py)
+    if costmap.is_traversable(gx, gy):
+        return False
+    dist_from_robot = math.hypot(px - robot_pose.x, py - robot_pose.y)
+    if dist_from_robot >= min_clearance_m:
+        return True
+    if costmap.get_cost(gx, gy) == LETHAL_COST and dist_from_robot >= costmap.robot_radius_m:
+        return True
+    return False
+
+
 def is_path_blocked(
     costmap: Costmap2D,
     path: Sequence[Pose2D],
     robot_pose: Pose2D,
     *,
     lookahead_m: float = 2.0,
+    min_clearance_m: float | None = None,
 ) -> bool:
-    """Return True if any point on ``path`` within ``lookahead_m`` ahead of ``robot_pose`` is blocked."""
+    """Return True if any point on ``path`` strictly ahead of ``robot_pose`` is blocked.
+
+    Projects ``robot_pose`` onto the polyline so points behind the robot along
+    the path are never flagged, and ignores non-lethal inflation cells closer
+    than ``min_clearance_m`` (default ``max(robot_radius_m + 0.03, 0.20)``) to
+    prevent self-blocking replan loops when starting slightly inside inflation.
+    """
     if not path:
         return False
 
-    # Find nearest waypoint index to robot.
-    nearest_idx = 0
-    best_dist_sq = float('inf')
-    for i, pose in enumerate(path):
-        d2 = (pose.x - robot_pose.x) ** 2 + (pose.y - robot_pose.y) ** 2
-        if d2 < best_dist_sq:
-            best_dist_sq = d2
-            nearest_idx = i
+    effective_clearance_m = (
+        max(costmap.robot_radius_m + 0.03, 0.20)
+        if min_clearance_m is None
+        else float(min_clearance_m)
+    )
+
+    if len(path) == 1:
+        p0 = path[0]
+        gx, gy = costmap.world_to_grid(p0.x, p0.y)
+        if costmap.is_traversable(gx, gy):
+            return False
+        if costmap.get_cost(gx, gy) == LETHAL_COST:
+            return True
+        return math.hypot(p0.x - robot_pose.x, p0.y - robot_pose.y) >= effective_clearance_m
+
+    # Project robot_pose onto path segments to find the closest point along the polyline.
+    best_seg = 0
+    best_px = path[0].x
+    best_py = path[0].y
+    best_d2 = float('inf')
+
+    for i in range(len(path) - 1):
+        p0 = path[i]
+        p1 = path[i + 1]
+        dx = p1.x - p0.x
+        dy = p1.y - p0.y
+        len_sq = dx * dx + dy * dy
+        if len_sq < 1e-12:
+            px, py = p0.x, p0.y
+        else:
+            frac = max(
+                0.0,
+                min(1.0, ((robot_pose.x - p0.x) * dx + (robot_pose.y - p0.y) * dy) / len_sq),
+            )
+            px = p0.x + dx * frac
+            py = p0.y + dy * frac
+        d2 = (robot_pose.x - px) ** 2 + (robot_pose.y - py) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_seg = i
+            best_px = px
+            best_py = py
 
     sample_step = max(costmap.resolution * 0.5, 0.02)
     checked_dist = 0.0
 
-    # Check the nearest waypoint itself (skip if robot is slightly behind/on it and check forward).
-    if len(path) == 1:
-        gx, gy = costmap.world_to_grid(path[0].x, path[0].y)
-        return not costmap.is_traversable(gx, gy)
+    # Walk strictly forward from the projection point along remaining path segments.
+    forward_segments: list[tuple[float, float, float, float]] = [
+        (best_px, best_py, path[best_seg + 1].x, path[best_seg + 1].y)
+    ]
+    for i in range(best_seg + 1, len(path) - 1):
+        forward_segments.append((path[i].x, path[i].y, path[i + 1].x, path[i + 1].y))
 
-    for i in range(nearest_idx, len(path) - 1):
-        p0 = path[i]
-        p1 = path[i + 1]
-        seg_len = math.hypot(p1.x - p0.x, p1.y - p0.y)
+    for sx0, sy0, sx1, sy1 in forward_segments:
+        seg_len = math.hypot(sx1 - sx0, sy1 - sy0)
         if seg_len < 1e-6:
             continue
         n_steps = max(1, int(math.ceil(seg_len / sample_step)))
@@ -689,10 +748,9 @@ def is_path_blocked(
             dist_here = checked_dist + seg_len * frac
             if dist_here > lookahead_m:
                 return False
-            px = p0.x + (p1.x - p0.x) * frac
-            py = p0.y + (p1.y - p0.y) * frac
-            gx, gy = costmap.world_to_grid(px, py)
-            if not costmap.is_traversable(gx, gy):
+            px = sx0 + (sx1 - sx0) * frac
+            py = sy0 + (sy1 - sy0) * frac
+            if _is_sample_blocked(costmap, px, py, robot_pose, effective_clearance_m):
                 return True
         checked_dist += seg_len
         if checked_dist >= lookahead_m:

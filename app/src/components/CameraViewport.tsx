@@ -167,6 +167,10 @@ export function CameraViewport({
     };
   }, [clearDecodeTimer]);
 
+  const ageMs =
+    frame.updatedAt !== null ? Math.max(0, now - frame.updatedAt) : Number.POSITIVE_INFINITY;
+  const isHardStale = ageMs > HARD_STALE_MS;
+
   useEffect(() => {
     const incoming = frame.uri;
     const sourceChanged = prevSourceRef.current !== source;
@@ -205,6 +209,10 @@ export function CameraViewport({
       return;
     }
 
+    if (isHardStale) {
+      return;
+    }
+
     if (!sourceChanged && incoming === lastSeenIncomingRef.current) {
       return;
     }
@@ -217,21 +225,31 @@ export function CameraViewport({
     }
 
     startDecode(incoming);
-  }, [frame.uri, source, clearDecodeTimer, startDecode]);
+  }, [frame.uri, source, isHardStale, clearDecodeTimer, startDecode]);
 
-  const ageMs =
-    frame.updatedAt !== null ? Math.max(0, now - frame.updatedAt) : Number.POSITIVE_INFINITY;
-  const isHardStale = ageMs > HARD_STALE_MS;
-
-  // Reset decoded flag once stream exceeds hard-stale (>15s) so an ancient frame
-  // cannot flash briefly when a fresh stream resumes later
+  // Fully reset slots & decode state once stream exceeds hard-stale (>15s) so when video
+  // resumes (even with a previously buffered URI), <Image> remounts cleanly and fires onLoad.
   useEffect(() => {
-    if (isHardStale && hasDecodedFrameRef.current) {
+    if (
+      isHardStale &&
+      (hasDecodedFrameRef.current ||
+        slotUrisRef.current[0] !== null ||
+        slotUrisRef.current[1] !== null)
+    ) {
+      clearDecodeTimer();
+      inFlightTokenRef.current += 1;
+      inFlightSlotRef.current = null;
+      pendingUriRef.current = null;
+      lastSeenIncomingRef.current = null;
+      lastDecodedUriBySlotRef.current = [null, null];
       hasDecodedFrameRef.current = false;
       setHasDecodedFrame(false);
-      lastDecodedUriBySlotRef.current = [null, null];
+      visibleSlotRef.current = 0;
+      setVisibleSlot(0);
+      slotUrisRef.current = [null, null];
+      setSlots([null, null]);
     }
-  }, [isHardStale]);
+  }, [isHardStale, clearDecodeTimer]);
 
   const showEmptyPlaceholder =
     !frame.uri || !hasDecodedFrame || isHardStale;

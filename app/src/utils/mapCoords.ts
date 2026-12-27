@@ -7,6 +7,7 @@ import type {
   PoseWithCovarianceStampedMsg,
   Quaternion,
 } from '../types/ros';
+import { wrapPi, yawFromQuat } from './attitude';
 
 export interface MapPixel {
   px: number;
@@ -25,29 +26,69 @@ export interface MapViewportTransform {
 }
 
 /**
+ * Extract planar origin yaw (radians) from OccupancyGridInfo.origin.orientation.
+ * Returns 0 for missing or identity orientation.
+ */
+export function originYawFromInfo(info: OccupancyGridInfo): number {
+  const q = info?.origin?.orientation;
+  if (!q) {
+    return 0;
+  }
+  if (q.x === 0 && q.y === 0 && q.z === 0 && q.w === 1) {
+    return 0;
+  }
+  const yaw = yawFromQuat(q);
+  return Number.isFinite(yaw) && Math.abs(yaw) > 1e-12 ? yaw : 0;
+}
+
+/**
  * Convert ROS map coordinates (meters, +x right, +y up) to Y-flipped OccupancyGrid PNG pixel
- * coordinates (origin top-left, +px right, +py down), matching occupancyPng.ts.
+ * coordinates (origin top-left, +px right, +py down), matching occupancyPng.ts and
+ * mentorpi_nav/planner.py Costmap2D.world_to_grid (including rotated grid origins).
  */
 export function mapMetersToPixel(x: number, y: number, info: OccupancyGridInfo): MapPixel {
   const ox = info.origin.position.x;
   const oy = info.origin.position.y;
   const res = info.resolution;
+  const dx = x - ox;
+  const dy = y - oy;
+  const originYaw = originYawFromInfo(info);
+  let lx = dx;
+  let ly = dy;
+  if (originYaw !== 0) {
+    const c = Math.cos(originYaw);
+    const s = Math.sin(originYaw);
+    lx = c * dx + s * dy;
+    ly = -s * dx + c * dy;
+  }
   return {
-    px: (x - ox) / res,
-    py: info.height - (y - oy) / res,
+    px: lx / res,
+    py: info.height - ly / res,
   };
 }
 
 /**
- * Convert Y-flipped OccupancyGrid PNG pixel coordinates back to ROS map meters.
+ * Convert Y-flipped OccupancyGrid PNG pixel coordinates back to ROS map meters
+ * (matching mentorpi_nav/planner.py Costmap2D.grid_to_world for rotated grid origins).
  */
 export function pixelToMapMeters(px: number, py: number, info: OccupancyGridInfo): MapPoint {
   const ox = info.origin.position.x;
   const oy = info.origin.position.y;
   const res = info.resolution;
+  const lx = px * res;
+  const ly = (info.height - py) * res;
+  const originYaw = originYawFromInfo(info);
+  if (originYaw !== 0) {
+    const c = Math.cos(originYaw);
+    const s = Math.sin(originYaw);
+    return {
+      x: ox + c * lx - s * ly,
+      y: oy + s * lx + c * ly,
+    };
+  }
   return {
-    x: ox + px * res,
-    y: oy + (info.height - py) * res,
+    x: ox + lx,
+    y: oy + ly,
   };
 }
 
@@ -116,10 +157,11 @@ export function yawToQuaternion(yaw: number): Quaternion {
 }
 
 /**
- * Compute ROS map yaw angle (radians) from a screen drag vector.
- * Screen +x maps to map +x, while screen +y (down) maps to map -y (since map +y is up).
+ * Compute ROS map yaw angle (radians) from a screen drag vector, accounting for optional
+ * rotated OccupancyGrid originYaw.
+ * Screen +x maps to grid +x, while screen +y (down) maps to grid -y (since grid +y is up).
  */
-export function angleFromDrag(dxScreen: number, dyScreen: number): number {
+export function angleFromDrag(dxScreen: number, dyScreen: number, originYaw = 0): number {
   if (!Number.isFinite(dxScreen) || !Number.isFinite(dyScreen)) {
     return 0;
   }
@@ -127,7 +169,11 @@ export function angleFromDrag(dxScreen: number, dyScreen: number): number {
     return 0;
   }
   const dyMap = dyScreen === 0 ? 0 : -dyScreen;
-  return Math.atan2(dyMap, dxScreen);
+  const raw = Math.atan2(dyMap, dxScreen);
+  if (!Number.isFinite(originYaw) || originYaw === 0) {
+    return raw;
+  }
+  return wrapPi(raw + originYaw);
 }
 
 /** Planar Euclidean distance (meters) between two 2D poses/points. */

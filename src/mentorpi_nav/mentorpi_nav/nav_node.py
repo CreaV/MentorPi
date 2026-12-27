@@ -93,6 +93,7 @@ except ImportError:  # pragma: no cover - allows pure-Python unit tests without 
 
 
 ACTIVE_STATES = frozenset({'planning', 'navigating', 'replanning', 'paused'})
+_MAP_MODES = frozenset({'slam_2d', 'loc_2d', 'slam_3d', 'loc_3d'})
 STOP_BURST_PACKETS = 4
 DEFAULT_CONTROL_RATE_HZ = 20.0
 DEFAULT_MAX_REPLAN_ATTEMPTS = 3
@@ -101,6 +102,7 @@ DEFAULT_REPLAN_COOLDOWN_S = 0.60
 DEFAULT_BLOCK_LOOKAHEAD_M = 2.0
 DEFAULT_TF_TIMEOUT_S = 10.0
 DEFAULT_SCAN_TIMEOUT_S = 1.5
+DEFAULT_MIN_MAP_REBUILD_INTERVAL_S = 2.0
 DEFAULT_JOY_DEADZONE = 0.15
 JOYSTICK_DEVICE = '/dev/input/js0'
 
@@ -205,6 +207,7 @@ class NavigationEngine:
         block_lookahead_m: float = DEFAULT_BLOCK_LOOKAHEAD_M,
         tf_timeout_s: float = DEFAULT_TF_TIMEOUT_S,
         scan_timeout_s: float = DEFAULT_SCAN_TIMEOUT_S,
+        min_map_rebuild_interval_s: float = DEFAULT_MIN_MAP_REBUILD_INTERVAL_S,
         lidar_offset_x_m: float = DEFAULT_LIDAR_OFFSET_X_M,
         mono_clock_fn: Callable[[], float] | None = None,
         wall_clock_fn: Callable[[], float] | None = None,
@@ -221,6 +224,7 @@ class NavigationEngine:
         self._block_lookahead_m = float(block_lookahead_m)
         self._tf_timeout_s = float(tf_timeout_s)
         self._scan_timeout_s = float(scan_timeout_s)
+        self._min_map_rebuild_interval_s = max(0.0, float(min_map_rebuild_interval_s))
         self._lidar_offset_x_m = float(lidar_offset_x_m)
         self._lidar_offset_y_m = 0.0
         self._lidar_offset_yaw_rad = 0.0
@@ -238,7 +242,10 @@ class NavigationEngine:
         )
 
         # Map & sensor state
+        self._robot_mode: str = 'unknown'
         self._static_costmap: Costmap2D | None = None
+        self._pending_grid: tuple[OccupancyGrid2D, str, float] | None = None
+        self._last_costmap_build_t: float = -1e9
         self._map_topic: str | None = None
         self._map_stamp: float | None = None
 
@@ -290,6 +297,10 @@ class NavigationEngine:
         return self._map_topic
 
     @property
+    def robot_mode(self) -> str:
+        return self._robot_mode
+
+    @property
     def waypoint_store(self) -> WaypointStore | None:
         return self._store
 
@@ -326,13 +337,12 @@ class NavigationEngine:
         self._lidar_offset_y_m = float(y_m)
         self._lidar_offset_yaw_rad = float(yaw_rad)
 
-    def update_map(
+    def _rebuild_static_costmap(
         self,
         grid: OccupancyGrid2D,
-        topic: str = '/map',
-        now_s: float | None = None,
+        topic: str,
+        now_s: float,
     ) -> None:
-        now = self._mono_clock() if now_s is None else now_s
         was_ready = self._static_costmap is not None
         prev_topic = self._map_topic
         self._static_costmap = Costmap2D(
@@ -342,10 +352,80 @@ class NavigationEngine:
             occupied_threshold=self._occupied_threshold,
             allow_unknown=self._allow_unknown,
         )
+        self._pending_grid = None
         self._map_topic = topic
-        self._map_stamp = now
+        self._map_stamp = now_s
+        self._last_costmap_build_t = now_s
         if not was_ready or prev_topic != topic:
             self._status_dirty = True
+
+    def _flush_pending_map(self) -> None:
+        if self._pending_grid is None:
+            return
+        grid, topic, stamp = self._pending_grid
+        self._rebuild_static_costmap(grid, topic, stamp)
+
+    def update_map(
+        self,
+        grid: OccupancyGrid2D,
+        topic: str = '/map',
+        now_s: float | None = None,
+    ) -> None:
+        now = self._mono_clock() if now_s is None else now_s
+        should_build_now = (
+            self._static_costmap is None
+            or topic != self._map_topic
+            or self.is_active()
+            or (now - self._last_costmap_build_t) >= self._min_map_rebuild_interval_s
+        )
+        if should_build_now:
+            self._rebuild_static_costmap(grid, topic, now)
+        else:
+            self._pending_grid = (grid, topic, now)
+
+    def handle_mode_change(self, mode: str) -> bool:
+        """Handle supervisor ``/mode/status`` updates, clearing stale map/TF & stopping nav."""
+        normalized = (mode or '').strip().lower() or 'unknown'
+        prev_mode = self._robot_mode
+        # Reset stale map/TF when entering idle/follow OR switching away from a map mode.
+        # Do NOT reset on unknown/idle/follow -> map mode, because idle/follow already
+        # cleared stale state and any map/TF present arrived from the newly spawned mode
+        # during supervisor_node._start_mode()'s startup settle window.
+        should_reset = normalized in ('idle', 'follow') or (
+            prev_mode in _MAP_MODES and normalized != prev_mode
+        )
+        changed = False
+
+        if should_reset:
+            had_stale = (
+                self._static_costmap is not None
+                or self._pending_grid is not None
+                or self._map_topic is not None
+                or self._map_stamp is not None
+                or self._map_to_odom is not None
+                or self._direct_map_to_base is not None
+            )
+            if self.is_active():
+                self.cancel(
+                    f'模式切换至 {normalized}，导航已停止',
+                    send_stop_burst=(normalized != 'follow'),
+                )
+                changed = True
+            self._static_costmap = None
+            self._pending_grid = None
+            self._last_costmap_build_t = -1e9
+            self._map_topic = None
+            self._map_stamp = None
+            self._map_to_odom = None
+            self._map_to_odom_t = None
+            self._direct_map_to_base = None
+            self._direct_map_to_base_t = None
+            if had_stale or normalized != prev_mode:
+                self._status_dirty = True
+                changed = True
+
+        self._robot_mode = normalized
+        return changed
 
     def update_map_to_odom(self, pose: Pose2D, now_s: float | None = None) -> None:
         now = self._mono_clock() if now_s is None else now_s
@@ -409,6 +489,7 @@ class NavigationEngine:
         now_s: float | None = None,
     ) -> bool:
         now = self._mono_clock() if now_s is None else now_s
+        self._flush_pending_map()
         was_driving = self._state == 'navigating'
         if not waypoints:
             self._fail('航点列表为空', trigger_stop=was_driving)
@@ -624,6 +705,7 @@ class NavigationEngine:
         is_replan: bool,
         was_driving: bool,
     ) -> bool:
+        self._flush_pending_map()
         goal = self._current_goal()
         if goal is None:
             self._fail('无有效导航目标', trigger_stop=was_driving)
@@ -859,6 +941,7 @@ class MentorPiNavNode(_RosNode):
         self.declare_parameter('xy_goal_tolerance', DEFAULT_XY_GOAL_TOLERANCE)
         self.declare_parameter('yaw_goal_tolerance', DEFAULT_YAW_GOAL_TOLERANCE)
         self.declare_parameter('max_replan_attempts', DEFAULT_MAX_REPLAN_ATTEMPTS)
+        self.declare_parameter('min_map_rebuild_interval_s', DEFAULT_MIN_MAP_REBUILD_INTERVAL_S)
         self.declare_parameter('lidar_offset_x_m', DEFAULT_LIDAR_OFFSET_X_M)
         default_lx, default_ly, default_rx, default_ry = detect_joystick_stick_axes()
         self.declare_parameter('joy_deadzone', DEFAULT_JOY_DEADZONE)
@@ -899,6 +982,7 @@ class MentorPiNavNode(_RosNode):
             xy_goal_tolerance=float(p('xy_goal_tolerance').value),
             yaw_goal_tolerance=float(p('yaw_goal_tolerance').value),
             max_replan_attempts=int(p('max_replan_attempts').value),
+            min_map_rebuild_interval_s=float(p('min_map_rebuild_interval_s').value),
             lidar_offset_x_m=float(p('lidar_offset_x_m').value),
         )
 
@@ -934,6 +1018,7 @@ class MentorPiNavNode(_RosNode):
         self.create_subscription(Joy, '/joy', self._joy_cb, 10)
         self.create_subscription(PoseStamped, '/goal_pose', self._goal_pose_cb, 10)
         self.create_subscription(String, '/nav/command', self._nav_command_cb, 10)
+        self.create_subscription(String, '/mode/status', self._mode_status_cb, latched_qos)
 
         # Services
         self.create_service(Trigger, '/nav/cancel', self._cancel_srv_cb)
@@ -1113,6 +1198,26 @@ class MentorPiNavNode(_RosNode):
             self._publish_waypoints()
         self._publish_plan()
         self._publish_status()
+
+    def _mode_status_cb(self, msg: Any) -> None:
+        raw_mode = str(msg.data) if msg.data is not None else ''
+        normalized = raw_mode.strip().lower() or 'unknown'
+        if normalized != self._engine.robot_mode:
+            self._map_seen = {'/map': False, '/rtabmap/grid_map': False}
+        changed = self._engine.handle_mode_change(normalized)
+        if changed:
+            if normalized in _MAP_MODES and not self._engine.map_ready:
+                for map_topic in ('/map', '/rtabmap/grid_map'):
+                    self._create_map_sub(map_topic, DurabilityPolicy.TRANSIENT_LOCAL)
+            elif normalized in ('idle', 'follow'):
+                for map_topic in ('/map', '/rtabmap/grid_map'):
+                    if self._map_durabilities.get(map_topic) != DurabilityPolicy.TRANSIENT_LOCAL:
+                        self._create_map_sub(map_topic, DurabilityPolicy.TRANSIENT_LOCAL)
+            self.get_logger().info(
+                f'mode status -> {normalized}; cleared stale map/TF and synced nav state'
+            )
+            self._publish_plan()
+            self._publish_status()
 
     # ------- Services -------
 

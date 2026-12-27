@@ -95,7 +95,6 @@ export const CockpitScreen: React.FC = () => {
   const pointCloudSource = useRobotStore((s) => s.pointCloudSource);
   const attitude = useRobotStore((s) => s.attitude);
   const velocityPose = useRobotStore((s) => s.velocity.pose);
-  const velocityUpdatedAt = useRobotStore((s) => s.velocity.updatedAt);
   const mapToOdom = useRobotStore((s) => s.mapToOdom);
   const navStatus = useRobotStore((s) => s.navStatus);
   const navPath = useRobotStore((s) => s.navPath);
@@ -196,11 +195,11 @@ export const CockpitScreen: React.FC = () => {
   }, [toast]);
 
   const effectiveRobotPose = useMemo(() => {
-    if (velocityUpdatedAt === null && mapToOdom === null) {
+    if (mapToOdom === null) {
       return null;
     }
     return composePose2D(mapToOdom, velocityPose);
-  }, [mapToOdom, velocityPose, velocityUpdatedAt]);
+  }, [mapToOdom, velocityPose]);
 
   const handleToggleVideoQuality = useCallback(() => {
     setVideoQuality(videoQuality === 'eco' ? 'smooth' : 'eco');
@@ -411,7 +410,7 @@ export const CockpitScreen: React.FC = () => {
               <Text style={styles.estopTitle}>急停已锁定 (E-STOP)</Text>
             </View>
             <Text style={styles.estopSubtitle}>
-              底盘速度指令已切断，定距动作与跟随控制已暂停
+              底盘速度指令已切断，自主导航、定距动作与跟随控制已停止
             </Text>
             <Pressable
               onPress={handleUnlockEStop}

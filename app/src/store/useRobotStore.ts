@@ -3,9 +3,12 @@ import { create } from 'zustand';
 
 import {
   SPEED_GEARS,
+  type CameraFrameState,
   type ConnectionPreset,
   type DrawerTab,
+  type LidarState,
   type MainViewportMode,
+  type Map2DState,
   type PipContentMode,
   type PointCloud3DState,
   type PointCloudSourceMode,
@@ -72,10 +75,33 @@ const STORAGE_KEY_PRESETS = 'mentorpi_remote_presets_v1';
 const STORAGE_KEY_WAYPOINTS = 'mentorpi_remote_waypoints_v1';
 
 export const DEFAULT_PRESETS: ConnectionPreset[] = [
-  { id: 'pi-eth0', name: 'Pi 有线 (eth0)', host: '192.168.8.117', port: 9090 },
-  { id: 'pi-wlan0', name: 'Pi 无线 (wlan0)', host: '192.168.8.118', port: 9090 },
+  { id: 'pi-wlan0', name: 'Pi 无线 (wlan0)', host: '192.168.8.117', port: 9090 },
+  { id: 'pi-eth0', name: 'Pi 有线 (eth0)', host: '192.168.8.116', port: 9090 },
   { id: 'pi-mdns', name: 'Pi mDNS', host: 'raspberrypi5.local', port: 9090 },
 ];
+
+/**
+ * Migrate untouched legacy default Pi DHCP preset IPs (eth0 .117 -> .116, wlan0 .118 -> .117)
+ * while preserving all custom user presets and manually edited hosts.
+ */
+export function migrateLegacyPresets(presets: ConnectionPreset[]): {
+  presets: ConnectionPreset[];
+  migrated: boolean;
+} {
+  let migrated = false;
+  const next = presets.map((p) => {
+    if (p.id === 'pi-eth0' && p.host === '192.168.8.117') {
+      migrated = true;
+      return { ...p, host: '192.168.8.116' };
+    }
+    if (p.id === 'pi-wlan0' && p.host === '192.168.8.118') {
+      migrated = true;
+      return { ...p, host: '192.168.8.117' };
+    }
+    return p;
+  });
+  return { presets: next, migrated };
+}
 
 const VALID_MODES = new Set<RobotMode>([
   'idle',
@@ -86,6 +112,8 @@ const VALID_MODES = new Set<RobotMode>([
   'follow',
   'unknown',
 ]);
+
+const MAP_MODES = new Set<RobotMode>(['slam_2d', 'loc_2d', 'slam_3d', 'loc_3d']);
 
 const VALID_BLOCKED_DIRS = new Set<BlockedDirection>([
   'front',
@@ -262,6 +290,13 @@ const monoFps = new FpsTracker();
 const pointCloudFps = new FpsTracker();
 
 const POINTCLOUD_VIEWER_FALLBACK_MS = 2500;
+const EMPTY_CAMERA_FRAME: CameraFrameState = { uri: null, fps: 0, updatedAt: null };
+const EMPTY_MAP2D_STATE: Map2DState = {
+  imageUri: null,
+  info: null,
+  sourceTopic: null,
+  updatedAt: null,
+};
 const EMPTY_POINTCLOUD_STATE: PointCloud3DState = {
   points: [],
   totalPoints: 0,
@@ -272,10 +307,20 @@ const EMPTY_POINTCLOUD_STATE: PointCloud3DState = {
   updatedAt: null,
 };
 
+function createEmptyLidarState(): LidarState {
+  return {
+    points: [],
+    sectors: { front: Infinity, back: Infinity, left: Infinity, right: Infinity },
+    rangeMax: 12,
+    updatedAt: null,
+  };
+}
+
 let pointCloudAutoFallbackToRaw = false;
 let pointCloudViewerReceived = false;
 let pointCloudFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let manualOverrideCancelSent = false;
+let mapSubEpoch = 0;
 
 function clearPointCloudFallbackTimer(): void {
   if (pointCloudFallbackTimer !== null) {
@@ -318,17 +363,52 @@ function advertiseControlTopics(): void {
   rosClient.advertise(TOPICS.navCommand.name, TOPICS.navCommand.type);
 }
 
-function flushGimbalCommand(): void {
+function clearGimbalThrottleTimer(): void {
   if (gimbalThrottleTimer !== null) {
     clearTimeout(gimbalThrottleTimer);
     gimbalThrottleTimer = null;
   }
+}
+
+function flushGimbalCommand(): void {
+  clearGimbalThrottleTimer();
   lastGimbalSendAt = Date.now();
   const payload: GimbalMsg = {
     pitch: Math.round(gimbalTargetPitch * 10) / 10,
     yaw: Math.round(gimbalTargetYaw * 10) / 10,
   };
   rosClient.publish(TOPICS.gimbalCmd.name, payload, TOPICS.gimbalCmd.type);
+}
+
+function buildModeTransitionPatch(
+  prevMode: RobotMode,
+  nextMode: RobotMode,
+): Partial<RobotStoreState> {
+  const patch: Partial<RobotStoreState> = { currentMode: nextMode };
+  const enteringIdleOrFollow = nextMode === 'idle' || nextMode === 'follow';
+  const switchingBetweenMapModes = MAP_MODES.has(prevMode) && prevMode !== nextMode;
+
+  // Do NOT clear map2d/mapToOdom on idle|follow|unknown -> MAP_MODES: a latched /map
+  // published during supervisor_node's 0.5s startup settle window must be preserved.
+  if (enteringIdleOrFollow || switchingBetweenMapModes) {
+    patch.mapToOdom = null;
+    patch.navPath = [];
+    patch.map2d = { ...EMPTY_MAP2D_STATE };
+    if (MAP_MODES.has(nextMode)) {
+      mapSubEpoch += 1;
+    }
+  }
+  if (nextMode !== 'follow') {
+    patch.followStatus = null;
+    patch.followPaused = false;
+  }
+  if (prevMode === 'slam_3d' && nextMode !== 'slam_3d') {
+    patch.pointCloud3d = { ...EMPTY_POINTCLOUD_STATE };
+  }
+  if ((prevMode === 'slam_3d') !== (nextMode === 'slam_3d')) {
+    resetPointCloudFallback();
+  }
+  return patch;
 }
 
 function scheduleGimbalPublish(immediate = false): void {
@@ -377,15 +457,7 @@ function buildDesiredSubscriptions(state: RobotStoreState): Map<string, DesiredS
       const normalized: RobotMode = VALID_MODES.has(mode) ? mode : 'unknown';
       const prev = storeGet().currentMode;
       if (normalized !== prev) {
-        const patch: Partial<RobotStoreState> = { currentMode: normalized };
-        if (normalized === 'idle' || normalized === 'follow') {
-          patch.mapToOdom = null;
-        }
-        if (normalized !== 'follow') {
-          patch.followStatus = null;
-          patch.followPaused = false;
-        }
-        storeSet(patch);
+        storeSet(buildModeTransitionPatch(prev, normalized));
         reconcileSubscriptions();
       }
     },
@@ -756,7 +828,7 @@ function buildDesiredSubscriptions(state: RobotStoreState): Map<string, DesiredS
 
   if (needMapTopic) {
     desired.set('map', {
-      key: `${TOPICS.map.name}:1000`,
+      key: `${TOPICS.map.name}:1000:${mapSubEpoch}`,
       topic: TOPICS.map.name,
       type: TOPICS.map.type,
       options: { throttle_rate: 1000, queue_length: 1 },
@@ -766,7 +838,7 @@ function buildDesiredSubscriptions(state: RobotStoreState): Map<string, DesiredS
 
   if (needRtabmapGridTopic) {
     desired.set('rtabmapGridMap', {
-      key: `${TOPICS.rtabmapGridMap.name}:1000`,
+      key: `${TOPICS.rtabmapGridMap.name}:1000:${mapSubEpoch}`,
       topic: TOPICS.rtabmapGridMap.name,
       type: TOPICS.rtabmapGridMap.type,
       options: { throttle_rate: 1000, queue_length: 1 },
@@ -926,13 +998,13 @@ function reconcileSubscriptions(): void {
     }
   }
 
-  // Manage 2.5s auto-fallback timer from /viewer/points_3d -> /camera/depth/points
-  const is3dMode = state.currentMode === 'slam_3d' || state.currentMode === 'loc_3d';
+  // Manage 2.5s auto-fallback timer from /viewer/points_3d -> /camera/depth/points.
+  // Only slam_3d launches /rtabmap/cloud, so loc_3d also uses /viewer/points_3d + fallback.
   const awaitingViewer3d =
     state.connectionState === 'connected' &&
     state.mainViewport === 'pointcloud3d' &&
     state.pointCloudSource === 'auto' &&
-    !is3dMode &&
+    state.currentMode !== 'slam_3d' &&
     !pointCloudAutoFallbackToRaw &&
     !pointCloudViewerReceived;
 
@@ -941,12 +1013,11 @@ function reconcileSubscriptions(): void {
       pointCloudFallbackTimer = setTimeout(() => {
         pointCloudFallbackTimer = null;
         const s = storeGet();
-        const in3d = s.currentMode === 'slam_3d' || s.currentMode === 'loc_3d';
         if (
           s.connectionState === 'connected' &&
           s.mainViewport === 'pointcloud3d' &&
           s.pointCloudSource === 'auto' &&
-          !in3d &&
+          s.currentMode !== 'slam_3d' &&
           !pointCloudViewerReceived
         ) {
           pointCloudAutoFallbackToRaw = true;
@@ -1156,29 +1227,33 @@ export const useRobotStore = create<RobotStoreState>((set, get) => {
     hydratePresets: async () => {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY_PRESETS);
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as {
-          presets?: ConnectionPreset[];
-          activePresetId?: string;
-        };
-        if (!Array.isArray(parsed?.presets) || parsed.presets.length === 0) {
-          return;
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            presets?: ConnectionPreset[];
+            activePresetId?: string;
+          };
+          if (Array.isArray(parsed?.presets) && parsed.presets.length > 0) {
+            const valid = parsed.presets.filter(
+              (p) =>
+                p &&
+                typeof p.id === 'string' &&
+                typeof p.name === 'string' &&
+                typeof p.host === 'string' &&
+                typeof p.port === 'number' &&
+                Number.isFinite(p.port),
+            );
+            if (valid.length > 0) {
+              const { presets: migratedPresets, migrated } = migrateLegacyPresets(valid);
+              const activeId = migratedPresets.some((p) => p.id === parsed.activePresetId)
+                ? (parsed.activePresetId as string)
+                : migratedPresets[0].id;
+              set({ presets: migratedPresets, activePresetId: activeId });
+              if (migrated) {
+                void persistPresets(migratedPresets, activeId);
+              }
+            }
+          }
         }
-        const valid = parsed.presets.filter(
-          (p) =>
-            p &&
-            typeof p.id === 'string' &&
-            typeof p.name === 'string' &&
-            typeof p.host === 'string' &&
-            typeof p.port === 'number' &&
-            Number.isFinite(p.port),
-        );
-        if (valid.length === 0) return;
-
-        const activeId = valid.some((p) => p.id === parsed.activePresetId)
-          ? (parsed.activePresetId as string)
-          : valid[0].id;
-        set({ presets: valid, activePresetId: activeId });
       } catch {
         // Ignore storage errors and keep defaults
       }
@@ -1212,20 +1287,26 @@ export const useRobotStore = create<RobotStoreState>((set, get) => {
 
       // Stop any active driving and clear stale telemetry before switching hosts
       safetyController.handleDisconnect();
+      clearGimbalThrottleTimer();
       resetPointCloudFallback();
       manualOverrideCancelSent = false;
       set({
         lastError: null,
         rttMs: null,
         currentMode: 'unknown',
+        eStopLocked: safetyController.isEStopLocked(),
         obstacleGuardEnabled: null,
         systemHealth: null,
         blockedDirections: [],
         followStatus: null,
         followPaused: false,
         mapToOdom: null,
-        map2d: { imageUri: null, info: null, sourceTopic: null, updatedAt: null },
+        geminiFrame: { ...EMPTY_CAMERA_FRAME },
+        monoFrame: { ...EMPTY_CAMERA_FRAME },
+        lidar: createEmptyLidarState(),
+        map2d: { ...EMPTY_MAP2D_STATE },
         pointCloud3d: { ...EMPTY_POINTCLOUD_STATE },
+        activePrimitive: null,
         navStatus: null,
         navPath: [],
         waypointsSyncedFromRobot: false,
@@ -1238,20 +1319,26 @@ export const useRobotStore = create<RobotStoreState>((set, get) => {
 
     disconnect: () => {
       safetyController.handleDisconnect();
+      clearGimbalThrottleTimer();
       clearAllSubscriptions();
       rosClient.disconnect();
       manualOverrideCancelSent = false;
       set({
         rttMs: null,
         currentMode: 'unknown',
+        eStopLocked: safetyController.isEStopLocked(),
         obstacleGuardEnabled: null,
         systemHealth: null,
         blockedDirections: [],
         followStatus: null,
         followPaused: false,
         mapToOdom: null,
-        map2d: { imageUri: null, info: null, sourceTopic: null, updatedAt: null },
+        geminiFrame: { ...EMPTY_CAMERA_FRAME },
+        monoFrame: { ...EMPTY_CAMERA_FRAME },
+        lidar: createEmptyLidarState(),
+        map2d: { ...EMPTY_MAP2D_STATE },
         pointCloud3d: { ...EMPTY_POINTCLOUD_STATE },
+        activePrimitive: null,
         navStatus: null,
         navPath: [],
         waypointsSyncedFromRobot: false,
@@ -1526,7 +1613,18 @@ export const useRobotStore = create<RobotStoreState>((set, get) => {
           mode === 'slam_3d' ? (options?.loadAllNodes ?? get().slam3dLoadAllNodes) : false,
       };
 
-      set({ modeSwitching: true });
+      if (MAP_MODES.has(prevMode)) {
+        // Clear old map/TF upfront before /mode/set spawns the new map publisher
+        // (covers same-mode reloads like loc_2d map A -> loc_2d map B).
+        set({
+          modeSwitching: true,
+          mapToOdom: null,
+          navPath: [],
+          map2d: { ...EMPTY_MAP2D_STATE },
+        });
+      } else {
+        set({ modeSwitching: true });
+      }
       try {
         const res = await rosClient.callService<SetModeRequest, SetModeResponse>(
           SERVICES.setMode.name,
@@ -1537,15 +1635,7 @@ export const useRobotStore = create<RobotStoreState>((set, get) => {
         if (res?.success) {
           const reported = (res.current_mode?.trim() || mode) as RobotMode;
           const nextMode: RobotMode = VALID_MODES.has(reported) ? reported : mode;
-          const patch: Partial<RobotStoreState> = { currentMode: nextMode };
-          if (nextMode === 'idle' || nextMode === 'follow') {
-            patch.mapToOdom = null;
-          }
-          if (nextMode !== 'follow') {
-            patch.followStatus = null;
-            patch.followPaused = false;
-          }
-          set(patch);
+          set(buildModeTransitionPatch(get().currentMode, nextMode));
           reconcileSubscriptions();
           showToastInternal(res.message || `已切换至 ${nextMode}`, 'success');
           return true;
