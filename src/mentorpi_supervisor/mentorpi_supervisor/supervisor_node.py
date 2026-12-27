@@ -59,6 +59,15 @@ class SupervisorNode(Node):
         self._enable_chime = self.get_parameter('enable_startup_chime').value
         self._mono_cam_in_base = bool(self.get_parameter('mono_cam_in_base').value)
 
+        # Ensure default map storage directories exist so slam_toolbox
+        # serialize_map (/home/pi/maps/<name>) and rtabmap never fail on a
+        # missing parent directory.
+        for map_dir in set(MAP_DIRS.values()):
+            try:
+                map_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                self.get_logger().warn(f'could not create map dir {map_dir}: {exc}')
+
         # State (guarded by self._lock)
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -186,6 +195,11 @@ class SupervisorNode(Node):
 
     def _start_mode(self, mode: str, map_file: str, database_path: str,
                     load_all_nodes: bool = False):
+        if mode == 'slam_2d':
+            MAP_DIRS['loc_2d'].mkdir(parents=True, exist_ok=True)
+        elif mode == 'slam_3d':
+            MAP_DIRS['slam_3d'].mkdir(parents=True, exist_ok=True)
+
         cmd = ['ros2', 'launch', 'mentorpi_bringup', f'{mode}.launch.py']
         if mode == 'loc_2d':
             cmd.append(f'map_file:={map_file}')
